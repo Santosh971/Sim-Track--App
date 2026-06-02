@@ -94,14 +94,22 @@ export const SMSService = {
 
       // Log sample messages for debugging
       if (messages.length > 0) {
-        messages.slice(0, 5).forEach((msg, idx) => {
+        // Log slot distribution
+        const slotDistribution: Record<number, number> = {};
+        for (const msg of messages) {
+          const slot = msg.simSlotIndex ?? -1;
+          slotDistribution[slot] = (slotDistribution[slot] || 0) + 1;
+        }
+        console.log('[SMSService] SMS simSlotIndex distribution:', slotDistribution);
+
+        // Log first 3 messages
+        messages.slice(0, 3).forEach((msg, idx) => {
           console.log(`[SMSService] Message ${idx + 1}:`, {
             id: msg._id,
             sender: msg.sender,
-            message: msg.message?.substring(0, 50) + '...', // First 50 chars
-            timestamp: new Date(msg.timestamp).toISOString(),
+            subId: msg.subscriptionId,
+            slot: msg.simSlotIndex,
             type: msg.type,
-            simSlotIndex: msg.simSlotIndex,
           });
         });
       } else {
@@ -116,6 +124,7 @@ export const SMSService = {
         timestamp: new Date(msg.timestamp).toISOString(),
         type: msg.type,
         simSlotIndex: msg.simSlotIndex,
+        subscriptionId: msg.subscriptionId,
       }));
     } catch (error: any) {
       console.error('[SMSService] Error getting SMS messages:', error);
@@ -149,6 +158,69 @@ export const SMSService = {
       console.error('[SMSService] Error getting SMS counts:', error);
       return { total: 0, inbox: 0, sent: 0 };
     }
+  },
+
+  /**
+   * Get SMS messages filtered by SIM slot indices
+   * Only returns messages from SIMs that are registered/authorized
+   * @param slotIndices - Array of SIM slot indices to filter by
+   */
+  async getSMSMessagesBySlotIndices(slotIndices: number[]): Promise<DeviceSMS[]> {
+    const allMessages = await this.getSMSMessages();
+
+    // If no slot indices provided, return all messages (fallback)
+    if (slotIndices.length === 0) {
+      console.log('[SMSService] No slot indices provided, returning all messages');
+      return allMessages;
+    }
+
+    // Debug: Log distribution
+    const distribution: Record<number, number> = {};
+    for (const msg of allMessages) {
+      const slot = msg.simSlotIndex ?? -1;
+      distribution[slot] = (distribution[slot] || 0) + 1;
+    }
+    console.log('[SMSService] SMS simSlotIndex distribution:', distribution);
+
+    // Filter messages by slot indices
+    const filteredMessages = allMessages.filter(msg => {
+      const slotIndex = msg.simSlotIndex ?? -1;
+      return slotIndices.includes(slotIndex);
+    });
+
+    console.log(`[SMSService] Filtered ${filteredMessages.length} of ${allMessages.length} messages for slot indices: ${slotIndices.join(', ')}`);
+
+    // If filtering returned 0 results and all messages have simSlotIndex: -1,
+    // the device cannot determine which SIM each message belongs to.
+    // In this case, return ALL messages with a warning - user should still be able to see their messages.
+    if (filteredMessages.length === 0 && allMessages.length > 0) {
+      const unknownSlotCount = distribution[-1] || 0;
+      const totalWithKnownSlot = allMessages.length - unknownSlotCount;
+
+      if (unknownSlotCount === allMessages.length || totalWithKnownSlot === 0) {
+        // All messages have unknown slot (-1)
+        // Device cannot determine which SIM each message belongs to
+        // Return ALL messages with a warning - better UX than showing nothing
+        console.warn('[SMSService] WARNING: Device cannot determine SMS SIM slot. Showing all messages.');
+        return allMessages;
+      }
+    }
+
+    return filteredMessages;
+  },
+
+  /**
+   * Get SMS counts filtered by SIM slot indices
+   * @param slotIndices - Array of SIM slot indices to filter by
+   */
+  async getSMSCountsBySlotIndices(slotIndices: number[]): Promise<{ total: number; inbox: number; sent: number }> {
+    const filteredMessages = await this.getSMSMessagesBySlotIndices(slotIndices);
+
+    return {
+      total: filteredMessages.length,
+      inbox: filteredMessages.filter(m => m.type === 'inbox').length,
+      sent: filteredMessages.filter(m => m.type === 'sent').length,
+    };
   },
 
   /**
@@ -223,29 +295,36 @@ export const SMSService = {
         };
       }
 
-      // Sync for ALL active matched SIMs (both physical and virtual)
-      // For physical SIMs (isFromDevice: true): We have actual device detection
-      // For virtual SIMs (isFromDevice: false): We use company SIM data for identification
-      // Both cases can sync SMS using the phone number as identifier
-      const activeSIMs = matchedSIMs.filter(sim => sim.isActive);
+      // ONLY sync for physical SIMs (isFromDevice: true)
+      // Virtual SIMs (isFromDevice: false) should NOT be synced
+      // because the registered SIM is not physically present in the device
+      const physicalSIMs = matchedSIMs.filter(sim => sim.isActive && sim.isFromDevice);
+      const virtualSIMs = matchedSIMs.filter(sim => sim.isActive && !sim.isFromDevice);
 
+      console.log('[SMSService] Physical SIMs:', physicalSIMs.length, 'Virtual SIMs:', virtualSIMs.length);
 
-      if (activeSIMs.length === 0) {
-        // No active SIMs available
+      if (virtualSIMs.length > 0) {
+        console.warn('[SMSService] WARNING: Virtual SIMs detected (registered SIM not in device). These will NOT be synced.');
+      }
+
+      if (physicalSIMs.length === 0) {
+        const hasVirtualSIMs = virtualSIMs.length > 0;
         return {
           success: false,
           synced: 0,
           failed: 0,
-          message: 'No active SIMs available for SMS sync. Please ensure SIMs are registered.',
+          message: hasVirtualSIMs
+            ? 'Your registered SIM is not detected in this device. Please insert the correct SIM to sync SMS.'
+            : 'No active SIMs available for SMS sync. Please ensure SIMs are registered.',
         };
       }
 
-      // Sync for each active SIM
+      // Sync for each physical SIM only
       let totalSynced = 0;
       let totalFailed = 0;
       let hasErrors = false;
 
-      for (const sim of activeSIMs) {
+      for (const sim of physicalSIMs) {
         const result = await this.syncBySimNumber(sim.phoneNumber);
         if (result.success) {
           totalSynced += result.synced;

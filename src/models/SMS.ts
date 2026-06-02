@@ -11,7 +11,8 @@ export interface DeviceSMS {
   message: string;          // SMS content
   timestamp: string;        // ISO timestamp
   type: 'inbox' | 'sent';   // Message type
-  simSlotIndex?: number;    // SIM slot (for dual SIM)
+  simSlotIndex?: number;    // SIM slot (for dual SIM) - 0 for SIM1, 1 for SIM2, -1 if unknown
+  subscriptionId?: number;  // Android subscription ID
 }
 
 /**

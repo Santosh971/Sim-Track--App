@@ -40,6 +40,8 @@ const WiFiMonitorScreen: React.FC = () => {
   const {
     isActive,
     wifiName,
+    currentWifiSSID,
+    isCurrentWifiRegistered,
     lastSpeedTest,
     status,
     error: contextError,
@@ -47,6 +49,7 @@ const WiFiMonitorScreen: React.FC = () => {
     startMonitoring,
     stopMonitoring,
     isMonitoring,
+    validateCurrentWifi,
   } = useWiFi();
 
   const [testing, setTesting]       = useState(false);
@@ -85,19 +88,49 @@ const WiFiMonitorScreen: React.FC = () => {
   const onRefresh = async () => {
     setRefreshing(true);
     setTestError(null);
-    setRefreshing(false);
+    try {
+      // Refresh current WiFi info
+      await validateCurrentWifi();
+    } catch (err) {
+      console.log('[WiFiScreen] Refresh error:', err);
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   // ─── Helpers ───────────────────────────────────────────────────────────────
   const formatSpeed = (speed: number) => (speed === 0 ? '0' : speed.toFixed(2));
 
   const getStatusColor = (): string => {
+    // If connected to WiFi, check if it's the registered one
+    if (currentWifiSSID) {
+      // isCurrentWifiRegistered can be true, false, or null
+      if (isCurrentWifiRegistered === true) {
+        return COLORS.success; // Connected to registered WiFi
+      } else if (isCurrentWifiRegistered === false) {
+        return COLORS.warning; // Connected to unregistered WiFi
+      }
+    }
+    // Fall back to status-based color
     switch (status) {
       case 'active':  return COLORS.success;
       case 'error':   return COLORS.error;
       case 'waiting': return COLORS.warning;
       default:        return COLORS.textLight;
     }
+  };
+
+  // Get status text based on current WiFi connection
+  const getStatusText = (): string => {
+    if (currentWifiSSID) {
+      if (isCurrentWifiRegistered === true) {
+        return 'Connected (Registered)';
+      } else if (isCurrentWifiRegistered === false) {
+        return 'Connected (Unregistered)';
+      }
+      return 'Connected';
+    }
+    return isActive ? 'Connected' : 'Disconnected';
   };
 
   const getSpeedQuality = (speed: number): { label: string; color: string } => {
@@ -196,12 +229,18 @@ const WiFiMonitorScreen: React.FC = () => {
                 numberOfLines={1}
                 adjustsFontSizeToFit
               >
-                {wifiName || 'Not Connected'}
+                {currentWifiSSID || 'Not Connected'}
               </Text>
+              {/* Show configured name if different from actual */}
+              {/* {wifiName && currentWifiSSID && wifiName !== currentWifiSSID && (
+                <Text style={styles.configuredName} numberOfLines={1}>
+                  Configured: {wifiName}
+                </Text>
+              )} */}
               <View style={styles.statusBadge}>
                 <View style={[styles.statusDot, { backgroundColor: getStatusColor() }]} />
                 <Text style={[styles.statusText, { color: getStatusColor() }]}>
-                  {isActive ? 'Connected' : 'Disconnected'}
+                  {getStatusText()}
                 </Text>
               </View>
             </View>
@@ -333,14 +372,14 @@ const WiFiMonitorScreen: React.FC = () => {
         </Card>
 
         {/* ── Speed History (placeholder) ───────────────────────────────── */}
-        <Card style={styles.historyCard}>
+        {/* <Card style={styles.historyCard}>
           <CardTitle title="Speed History" />
           <View style={styles.historyPlaceholder}>
             <Text style={styles.historyPlaceholderText}>
               📈 Speed history chart will be displayed here
             </Text>
           </View>
-        </Card>
+        </Card> */}
 
       </ScrollView>
     </SafeAreaView>
@@ -416,6 +455,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.text,
     marginBottom: sp(4),
+  },
+  configuredName: {
+    fontSize: fs(11),
+    color: COLORS.textLight,
+    marginBottom: sp(2),
+    fontStyle: 'italic',
   },
   statusBadge: {
     flexDirection: 'row',

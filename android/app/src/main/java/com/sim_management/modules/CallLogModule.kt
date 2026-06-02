@@ -201,11 +201,53 @@ class CallLogModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                         val contactName: String? = if (nameIndex >= 0) cursor.getString(nameIndex) else null
                         val phoneAccountId: String? = if (phoneAccountIndex >= 0) cursor.getString(phoneAccountIndex) else null
 
+                        // Log phone account ID for first 5 calls to debug mapping
+                        if (count <= 5 && phoneAccountId != null) {
+                            Log.d(TAG, "Call #$count phoneAccountId: $phoneAccountId")
+                        }
+
                         // Map phone account ID to SIM slot
-                        val simSlotIndex = if (phoneAccountId != null) {
-                            simSlotMap[phoneAccountId] ?: -1
-                        } else {
-                            -1
+                        var simSlotIndex = -1
+
+                        if (phoneAccountId != null && simSlotMap.containsKey(phoneAccountId)) {
+                            simSlotIndex = simSlotMap[phoneAccountId]!!
+                        } else if (phoneAccountId != null) {
+                            // Fallback: Try to extract subscription ID from phone account ID
+                            // Phone account IDs might be in format like:
+                            // - "com.android.phone/com.android.services.telephony.TelephonyConnectionService" (no SIM info)
+                            // - Just the subscription ID number
+                            // - A component name with subscription ID embedded
+
+                            // Try to find any subscription ID in the phone account ID
+                            for ((key, value) in simSlotMap) {
+                                if (phoneAccountId.contains(key)) {
+                                    simSlotIndex = value
+                                    if (count <= 5) {
+                                        Log.d(TAG, "Fallback match: phoneAccountId '$phoneAccountId' contains '$key' -> slot $value")
+                                    }
+                                    break
+                                }
+                            }
+
+                            // If still not found, try parsing phoneAccountId as a number (some devices use raw subscription ID)
+                            if (simSlotIndex == -1) {
+                                try {
+                                    val possibleSubId = phoneAccountId.toLong()
+                                    if (simSlotMap.containsKey(possibleSubId.toString())) {
+                                        simSlotIndex = simSlotMap[possibleSubId.toString()]!!
+                                        if (count <= 5) {
+                                            Log.d(TAG, "Parsed phoneAccountId as subscription ID: $possibleSubId -> slot $simSlotIndex")
+                                        }
+                                    }
+                                } catch (e: NumberFormatException) {
+                                    // Not a number, ignore
+                                }
+                            }
+                        }
+
+                        // Log mapping result for first 5 calls
+                        if (count <= 5) {
+                            Log.d(TAG, "Call #$count mapped to simSlotIndex: $simSlotIndex (phoneAccountId: $phoneAccountId)")
                         }
 
                         callLogs.pushMap(Arguments.createMap().apply {
@@ -234,32 +276,106 @@ class CallLogModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     /**
      * Build mapping from phone account ID to SIM slot index
+     * Uses TelecomManager to properly map PhoneAccountHandles to subscriptions
      */
     private fun buildSIMSlotMap(): Map<String, Int> {
         val slotMap = mutableMapOf<String, Int>()
 
         try {
             if (reactApplicationContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                Log.w(TAG, "READ_PHONE_STATE permission not granted")
                 return slotMap
             }
 
-            val subscriptionManager = reactApplicationContext.getSystemService(android.content.Context.TELEPHONY_SERVICE)
-                as? SubscriptionManager ?: return slotMap
+            val subscriptionManager = reactApplicationContext.getSystemService(android.content.Context.TELEPHONY_SUBSCRIPTION_SERVICE)
+                as? SubscriptionManager
+
+            if (subscriptionManager == null) {
+                Log.w(TAG, "SubscriptionManager not available")
+                return slotMap
+            }
 
             @Suppress("DEPRECATION")
-            val subscriptionInfoList = subscriptionManager.activeSubscriptionInfoList ?: return slotMap
+            val subscriptionInfoList = subscriptionManager.activeSubscriptionInfoList
 
+            if (subscriptionInfoList == null || subscriptionInfoList.isEmpty()) {
+                Log.w(TAG, "No active subscriptions found")
+                return slotMap
+            }
+
+            Log.d(TAG, "Found ${subscriptionInfoList.size} active subscriptions")
+
+            // Method 1: Use TelecomManager to get phone accounts and map to subscriptions
+            val telecomManager = reactApplicationContext.getSystemService(android.content.Context.TELECOM_SERVICE)
+                as? android.telecom.TelecomManager
+
+            if (telecomManager != null) {
+                try {
+                    val phoneAccounts = telecomManager.callCapablePhoneAccounts
+                    if (phoneAccounts != null) {
+                        for (phoneAccountHandle in phoneAccounts) {
+                            val phoneAccountId = phoneAccountHandle.id
+                            // Try to find which subscription this phone account belongs to
+                            for (info in subscriptionInfoList) {
+                                // On many devices, phone account ID contains subscription ID or ICCID
+                                if (phoneAccountId.contains(info.subscriptionId.toString()) ||
+                                    phoneAccountId.contains(info.iccId ?: "")) {
+                                    slotMap[phoneAccountId] = info.simSlotIndex
+                                    Log.d(TAG, "Mapped phone account '$phoneAccountId' to slot ${info.simSlotIndex} via subscription ${info.subscriptionId}")
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error getting phone accounts: ${e.message}")
+                }
+            }
+
+            // Method 2: Direct mapping using subscription ID and ICCID
             for (info in subscriptionInfoList) {
                 val iccId = info.iccId
                 val slotIndex = info.simSlotIndex
-                if (iccId != null) {
+                val subscriptionId = info.subscriptionId
+
+                // Map subscription ID (most reliable for Android 5.1+)
+                slotMap[subscriptionId.toString()] = slotIndex
+                Log.d(TAG, "Mapped subscription $subscriptionId to slot $slotIndex")
+
+                // Map ICCID
+                if (!iccId.isNullOrBlank()) {
                     slotMap[iccId] = slotIndex
-                    // Also map subscription ID as phone account ID
-                    slotMap[info.subscriptionId.toString()] = slotIndex
+                    Log.d(TAG, "Mapped ICCID to slot $slotIndex")
+                }
+
+                // Try to get PhoneAccountHandle for this subscription and map its ID
+                if (telecomManager != null) {
+                    try {
+                        val phoneAccount = android.telecom.PhoneAccountHandle(
+                            android.content.ComponentName(
+                                reactApplicationContext,
+                                "com.android.phone"
+                            ),
+                            subscriptionId.toString()
+                        )
+                        // Some devices use just the subscription ID as phone account ID
+                        slotMap[subscriptionId.toString()] = slotIndex
+                    } catch (e: Exception) {
+                        // Ignore
+                    }
                 }
             }
+
+            // Method 3: For Android 9+ (API 28+), try using subscription IDs from call log directly
+            // The PHONE_ACCOUNT_ID might be in format: "subscriptionId" or "iccid" or a component name
+            // We'll log all mappings for debugging
+            Log.d(TAG, "Slot map built with ${slotMap.size} entries")
+            for ((key, value) in slotMap) {
+                Log.d(TAG, "  Slot map: '$key' -> $value")
+            }
+
         } catch (e: Exception) {
-            Log.w(TAG, "Could not build SIM slot map: ${e.message}")
+            Log.e(TAG, "Could not build SIM slot map: ${e.message}")
+            e.printStackTrace()
         }
 
         return slotMap

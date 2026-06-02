@@ -1,6 +1,7 @@
 /**
  * SMS Screen - View synced SMS messages
  * With infinite scroll for better performance
+ * FILTERED: Only shows SMS from registered/authorized SIMs
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
@@ -18,6 +19,8 @@ import { useFocusEffect } from '@react-navigation/native';
 import COLORS from '../../constants/colors';
 import { SPACING, FONT_SIZE, BORDER_RADIUS } from '../../constants/spacing';
 import { SMSService } from '../../services/SMSService';
+import { SIMManager } from '../../services/SIMManager';
+import { MatchedSIM } from '../../models/SIM';
 import { DeviceSMS } from '../../models/SMS';
 
 type SMSType = 'all' | 'sent' | 'inbox';
@@ -40,6 +43,8 @@ const SMSScreen: React.FC = () => {
   const [activeFilter, setActiveFilter] = useState<SMSType>('all');
   const [hasMore, setHasMore] = useState(true);
   const [currentPage, setCurrentPage] = useState(0);
+  const [matchedSIMs, setMatchedSIMs] = useState<MatchedSIM[]>([]);
+  const [matchedSlotIndices, setMatchedSlotIndices] = useState<number[]>([]);
 
   // Calculated counts from loaded messages (what's actually displayed)
   const calculatedCounts: SMSCounts = {
@@ -51,7 +56,6 @@ const SMSScreen: React.FC = () => {
   // Refresh data when screen gains focus
   useFocusEffect(
     useCallback(() => {
-      loadCounts();
       loadMessages();
     }, [])
   );
@@ -59,6 +63,83 @@ const SMSScreen: React.FC = () => {
   useEffect(() => {
     filterAndPaginateMessages(activeFilter, 0, true);
   }, [activeFilter, allMessages]);
+
+  const loadMessages = useCallback(async () => {
+    try {
+      console.log('[SMSScreen] Loading SMS messages...');
+
+      // Step 1: Get matched SIMs (registered/authorized SIMs)
+      let sims = await SIMManager.getMatchedSIMs();
+
+      // If no matched SIMs found, try to detect them
+      if (sims.length === 0) {
+        console.log('[SMSScreen] No matched SIMs found, attempting detection...');
+        const result = await SIMManager.detectAndMatchSIMs();
+        sims = result.matchedSIMs;
+        console.log('[SMSScreen] Detection result:', sims.length, 'matched SIMs');
+      }
+
+      setMatchedSIMs(sims);
+
+      // Determine slot indices to filter by
+      let activeSlots: number[] = [];
+
+      // Priority 1: Use SIMs that are both active AND detected from device
+      const deviceDetectedSlots = sims
+        .filter(sim => sim.isActive && sim.isFromDevice)
+        .map(sim => sim.slotIndex);
+
+      if (deviceDetectedSlots.length > 0) {
+        activeSlots = deviceDetectedSlots;
+        console.log('[SMSScreen] Using device-detected SIM slots:', activeSlots);
+      } else {
+        // Priority 2: Fallback to all active SIMs (virtual match case)
+        const allActiveSlots = sims
+          .filter(sim => sim.isActive)
+          .map(sim => sim.slotIndex);
+
+        if (allActiveSlots.length > 0) {
+          activeSlots = allActiveSlots;
+          console.log('[SMSScreen] Using active SIM slots (virtual match):', activeSlots);
+        } else {
+          // Priority 3: Last resort - show all SMS if no matched SIMs
+          console.log('[SMSScreen] No matched SIMs, will show all SMS');
+          activeSlots = [];
+        }
+      }
+
+      setMatchedSlotIndices(activeSlots);
+
+      // Step 2: Load SMS messages
+      let smsMessages: DeviceSMS[] = [];
+      let smsCounts: { total: number; inbox: number; sent: number };
+
+      if (activeSlots.length > 0) {
+        // Filter SMS by matched SIM slots
+        [smsMessages, smsCounts] = await Promise.all([
+          SMSService.getSMSMessagesBySlotIndices(activeSlots),
+          SMSService.getSMSCountsBySlotIndices(activeSlots),
+        ]);
+        console.log('[SMSScreen] Filtered SMS:', smsMessages.length, 'for slots:', activeSlots);
+      } else {
+        // No matched SIMs - load ALL SMS as fallback
+        [smsMessages, smsCounts] = await Promise.all([
+          SMSService.getSMSMessages(),
+          SMSService.getSMSCounts(),
+        ]);
+        console.log('[SMSScreen] Loaded all SMS (no SIM filter):', smsMessages?.length || 0);
+      }
+
+      setAllMessages(smsMessages || []);
+      setCounts(smsCounts);
+    } catch (error) {
+      console.error('[SMSScreen] Error loading messages:', error);
+      setAllMessages([]);
+      setCounts({ total: 0, inbox: 0, sent: 0 });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   const loadCounts = async () => {
     try {
@@ -68,20 +149,6 @@ const SMSScreen: React.FC = () => {
     } catch (error) {
       console.error('[SMSScreen] Error loading SMS counts:', error);
       setCounts({ total: 0, inbox: 0, sent: 0 });
-    }
-  };
-
-  const loadMessages = async () => {
-    try {
-      console.log('[SMSScreen] Loading SMS messages...');
-      const smsMessages = await SMSService.getSMSMessages();
-      console.log('[SMSScreen] Loaded SMS messages:', smsMessages?.length || 0);
-      setAllMessages(smsMessages || []);
-    } catch (error) {
-      console.error('[SMSScreen] Error loading messages:', error);
-      setAllMessages([]);
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -128,7 +195,7 @@ const SMSScreen: React.FC = () => {
     setRefreshing(true);
     setCurrentPage(0);
     setHasMore(true);
-    await Promise.all([loadCounts(), loadMessages()]);
+    await loadMessages();
     setRefreshing(false);
   };
 
@@ -193,12 +260,32 @@ const SMSScreen: React.FC = () => {
   const renderEmpty = () => (
     <View style={styles.emptyContainer}>
       <Text style={styles.emptyIcon}>💬</Text>
-      <Text style={styles.emptyText}>No messages found</Text>
-      <Text style={styles.emptySubtext}>
-        {activeFilter !== 'all'
-          ? `No ${activeFilter} messages to display`
-          : 'SMS messages will appear here after sync'}
-      </Text>
+      {matchedSIMs.length === 0 ? (
+        <>
+          <Text style={styles.emptyText}>No Registered SIM</Text>
+          <Text style={styles.emptySubtext}>
+            Your SIM is not yet detected. Pull down to refresh.
+          </Text>
+        </>
+      ) : allMessages.length === 0 ? (
+        <>
+          <Text style={styles.emptyText}>No messages found</Text>
+          <Text style={styles.emptySubtext}>
+            {activeFilter !== 'all'
+              ? `No ${activeFilter} messages`
+              : 'SMS messages will appear here'}
+          </Text>
+        </>
+      ) : (
+        <>
+          <Text style={styles.emptyText}>No messages from registered SIM</Text>
+          <Text style={styles.emptySubtext}>
+            {activeFilter !== 'all'
+              ? `No ${activeFilter} messages from your registered SIM`
+              : 'SMS messages from your registered SIM will appear here'}
+          </Text>
+        </>
+      )}
     </View>
   );
 

@@ -96,8 +96,8 @@ export const SyncService = {
    * Sync call logs for all matched SIMs individually
    * Uses simId (MongoDB ObjectId) for API calls
    *
-   * Syncs for all active matched SIMs (both physical and virtual).
-   * Uses simId from company SIM data for API calls.
+   * IMPORTANT: Only syncs for PHYSICAL SIMs (isFromDevice: true)
+   * Virtual SIMs are NOT synced to prevent data from wrong device
    */
   async syncAllSIMs(matchedSIMs: MatchedSIM[]): Promise<SyncResult> {
     const simResults: Record<string, SyncResult> = {};
@@ -105,24 +105,32 @@ export const SyncService = {
     let totalFailed = 0;
     let hasErrors = false;
 
-    // Sync for ALL active SIMs (both physical and virtual)
-    // Physical SIMs (isFromDevice: true): Detected from device
-    // Virtual SIMs (isFromDevice: false): Matched from company data
-    const activeSIMs = matchedSIMs.filter(sim => sim.isActive);
+    // ONLY sync for physical SIMs (isFromDevice: true)
+    // Virtual SIMs (isFromDevice: false) should NOT be synced
+    // because the registered SIM is not physically present in the device
+    const physicalSIMs = matchedSIMs.filter(sim => sim.isActive && sim.isFromDevice);
+    const virtualSIMs = matchedSIMs.filter(sim => sim.isActive && !sim.isFromDevice);
 
-  
+    console.log('[SyncService] Physical SIMs:', physicalSIMs.length, 'Virtual SIMs:', virtualSIMs.length);
 
-    if (activeSIMs.length === 0) {
+    if (virtualSIMs.length > 0) {
+      console.warn('[SyncService] WARNING: Virtual SIMs detected (registered SIM not in device). These will NOT be synced.');
+    }
+
+    if (physicalSIMs.length === 0) {
+      const hasVirtualSIMs = virtualSIMs.length > 0;
       return {
         success: false,
         synced: 0,
         failed: 0,
-        message: 'No active SIMs available for call log sync. Please ensure SIMs are registered.',
+        message: hasVirtualSIMs
+          ? 'Your registered SIM is not detected in this device. Please insert the correct SIM to sync data.'
+          : 'No active SIMs available for sync. Please ensure SIMs are registered.',
       };
     }
 
-    // Sync for each active SIM
-    for (const sim of activeSIMs) {
+    // Sync for each physical SIM only
+    for (const sim of physicalSIMs) {
       const result = await this.syncBySIM(sim);
       simResults[sim.simId] = result;
 

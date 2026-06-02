@@ -30,6 +30,7 @@ import { StorageService } from './services';
 import { SyncProvider } from './context/SyncContext';
 import { WiFiProvider } from './context/WiFiContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { SIMValidationProvider } from './context/SIMValidationContext';
 import { User } from './models';
 import COLORS from './constants/colors';
 import { SPACING, FONT_SIZE } from './constants/spacing';
@@ -253,11 +254,13 @@ const App: React.FC = () => {
     <SafeAreaProvider>
       <StatusBar barStyle="light-content" backgroundColor={COLORS.primary} />
       <AuthProvider>
-        <SyncProvider>
-          <WiFiProvider>
-            <AppNavigator />
-          </WiFiProvider>
-        </SyncProvider>
+        <SIMValidationProvider>
+          <SyncProvider>
+            <WiFiProvider>
+              <AppNavigator />
+            </WiFiProvider>
+          </SyncProvider>
+        </SIMValidationProvider>
       </AuthProvider>
     </SafeAreaProvider>
   );

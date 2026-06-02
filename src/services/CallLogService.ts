@@ -160,6 +160,87 @@ export const CallLogService = {
   },
 
   /**
+   * Get call logs filtered by matched SIM slot indices
+   * Only returns logs from SIMs that are registered/authorized
+   * @param slotIndices - Array of SIM slot indices to filter by
+   * @param lastSyncTimestamp - Only get logs after this timestamp (milliseconds)
+   */
+  async getCallLogsBySlotIndices(
+    slotIndices: number[],
+    lastSyncTimestamp?: number | null
+  ): Promise<DeviceCallLog[]> {
+    const allLogs = await this.getCallLogs(lastSyncTimestamp);
+
+    // If no slot indices provided, return empty array
+    if (slotIndices.length === 0) {
+      console.log('[CallLogService] No slot indices provided, returning empty array');
+      return [];
+    }
+
+    // Debug: Log distribution of simSlotIndex values
+    const slotDistribution: Record<number, number> = {};
+    for (const log of allLogs) {
+      const slot = log.simSlotIndex ?? -1;
+      slotDistribution[slot] = (slotDistribution[slot] || 0) + 1;
+    }
+    console.log('[CallLogService] Call log simSlotIndex distribution:', slotDistribution);
+    console.log('[CallLogService] Filtering for slot indices:', slotIndices);
+
+    // Filter logs by slot indices
+    const filteredLogs = allLogs.filter(log => {
+      const slotIndex = log.simSlotIndex ?? -1;
+      return slotIndices.includes(slotIndex);
+    });
+
+    console.log(`[CallLogService] Filtered ${filteredLogs.length} of ${allLogs.length} logs for slot indices: ${slotIndices.join(', ')}`);
+
+    // If filtering returned 0 results and all logs have simSlotIndex: -1,
+    // the device cannot determine which SIM each call belongs to.
+    // In this case, return ALL logs with a warning - user should still be able to see their call history.
+    if (filteredLogs.length === 0 && allLogs.length > 0) {
+      const unknownSlotCount = slotDistribution[-1] || 0;
+      const totalWithKnownSlot = allLogs.length - unknownSlotCount;
+
+      if (unknownSlotCount === allLogs.length || totalWithKnownSlot === 0) {
+        // All logs have unknown slot (-1)
+        // Device cannot determine which SIM each call belongs to
+        // Return ALL logs with a warning - better UX than showing nothing
+        console.warn('[CallLogService] WARNING: Device cannot determine call log SIM slot. Showing all call logs.');
+        return allLogs;
+      }
+    }
+
+    return filteredLogs;
+  },
+
+  /**
+   * Get call log counts filtered by matched SIM slot indices
+   * @param slotIndices - Array of SIM slot indices to filter by
+   */
+  async getCallLogCountsBySlotIndices(slotIndices: number[]): Promise<{
+    total: number;
+    incoming: number;
+    outgoing: number;
+    missed: number;
+  }> {
+    const filteredLogs = await this.getCallLogsBySlotIndices(slotIndices);
+
+    const incoming = filteredLogs.filter(l => l.callType === 'incoming').length;
+    const outgoing = filteredLogs.filter(l => l.callType === 'outgoing').length;
+    const missed = filteredLogs.filter(l => l.callType === 'missed').length;
+    // Total should be sum of known call types (incoming + outgoing + missed)
+    // Unknown calls are rare edge cases, but we include them in total
+    const total = incoming + outgoing + missed + filteredLogs.filter(l => l.callType === 'unknown').length;
+
+    return {
+      total,
+      incoming,
+      outgoing,
+      missed,
+    };
+  },
+
+  /**
    * Get call logs for matched SIMs only
    * Returns a map of SIM ID to call logs
    */

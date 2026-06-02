@@ -1,6 +1,7 @@
 /**
  * Call Logs Screen - View synced call history
  * With infinite scroll for better performance
+ * FILTERED: Only shows calls from registered/authorized SIMs
  */
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
@@ -18,6 +19,8 @@ import { useFocusEffect } from '@react-navigation/native';
 import COLORS from '../../constants/colors';
 import { SPACING, FONT_SIZE, BORDER_RADIUS } from '../../constants/spacing';
 import { CallLogService } from '../../services/CallLogService';
+import { SIMManager } from '../../services/SIMManager';
+import { MatchedSIM } from '../../models/SIM';
 import { DeviceCallLog } from '../../models/CallLog';
 
 type CallType = 'all' | 'incoming' | 'outgoing' | 'missed';
@@ -41,6 +44,8 @@ const CallLogsScreen: React.FC = () => {
   const [hasMore, setHasMore] = useState(true);
   const [currentPage, setCurrentPage] = useState(0);
   const [nativeCounts, setNativeCounts] = useState<CallLogCounts>({ total: 0, incoming: 0, outgoing: 0, missed: 0 });
+  const [matchedSIMs, setMatchedSIMs] = useState<MatchedSIM[]>([]);
+  const [matchedSlotIndices, setMatchedSlotIndices] = useState<number[]>([]);
 
   // Use native counts directly from database (more accurate, no 500 limit)
   const calculatedCounts: CallLogCounts = nativeCounts;
@@ -53,16 +58,72 @@ const CallLogsScreen: React.FC = () => {
     return allCallLogs.filter(log => log.callType === activeFilter);
   }, [allCallLogs, activeFilter]);
 
-  // Load call logs function
+  // Load matched SIMs first, then load filtered call logs
   const loadCallLogs = useCallback(async () => {
     try {
+      // Step 1: Get matched SIMs (registered/authorized SIMs)
+      let sims = await SIMManager.getMatchedSIMs();
 
-      // Load both logs and counts in parallel
-      const [logs, counts] = await Promise.all([
-        CallLogService.getCallLogs(),
-        CallLogService.getCallLogCounts(),
-      ]);
+      // If no matched SIMs found, try to detect them (might happen if detection wasn't complete)
+      if (sims.length === 0) {
+        console.log('[CallLogsScreen] No matched SIMs found, attempting detection...');
+        const result = await SIMManager.detectAndMatchSIMs();
+        sims = result.matchedSIMs;
+        console.log('[CallLogsScreen] Detection result:', sims.length, 'matched SIMs');
+      }
 
+      setMatchedSIMs(sims);
+
+      // Determine slot indices to filter by
+      let activeSlots: number[] = [];
+
+      // Priority 1: Use SIMs that are both active AND detected from device
+      const deviceDetectedSlots = sims
+        .filter(sim => sim.isActive && sim.isFromDevice)
+        .map(sim => sim.slotIndex);
+
+      if (deviceDetectedSlots.length > 0) {
+        activeSlots = deviceDetectedSlots;
+        console.log('[CallLogsScreen] Using device-detected SIM slots:', activeSlots);
+      } else {
+        // Priority 2: Fallback to all active SIMs (virtual match case)
+        const allActiveSlots = sims
+          .filter(sim => sim.isActive)
+          .map(sim => sim.slotIndex);
+
+        if (allActiveSlots.length > 0) {
+          activeSlots = allActiveSlots;
+          console.log('[CallLogsScreen] Using active SIM slots (virtual match):', activeSlots);
+        } else {
+          // Priority 3: Last resort - show all call logs if no matched SIMs at all
+          // This handles the case where user hasn't registered any SIM
+          console.log('[CallLogsScreen] No matched SIMs, will show all call logs');
+          activeSlots = [];
+        }
+      }
+
+      setMatchedSlotIndices(activeSlots);
+
+      // Step 2: Load call logs
+      let logs: DeviceCallLog[] = [];
+      let counts: { total: number; incoming: number; outgoing: number; missed: number };
+
+      if (activeSlots.length > 0) {
+        // Filter call logs by matched SIM slots
+        [logs, counts] = await Promise.all([
+          CallLogService.getCallLogsBySlotIndices(activeSlots),
+          CallLogService.getCallLogCountsBySlotIndices(activeSlots),
+        ]);
+        console.log('[CallLogsScreen] Filtered logs:', logs.length, 'for slots:', activeSlots);
+      } else {
+        // No matched SIMs - load ALL call logs as fallback
+        // User will see all calls regardless of which SIM they came from
+        [logs, counts] = await Promise.all([
+          CallLogService.getCallLogs(),
+          CallLogService.getCallLogCounts(),
+        ]);
+        console.log('[CallLogsScreen] Loaded all logs (no SIM filter):', logs?.length || 0);
+      }
 
       // Log each log's callType for debugging
       if (logs && logs.length > 0) {
@@ -204,12 +265,32 @@ const CallLogsScreen: React.FC = () => {
   const renderEmpty = () => (
     <View style={styles.emptyContainer}>
       <Text style={styles.emptyIcon}>📞</Text>
-      <Text style={styles.emptyText}>No call logs found</Text>
-      <Text style={styles.emptySubtext}>
-        {activeFilter !== 'all'
-          ? `No ${activeFilter} calls to display`
-          : 'Call logs will appear here after sync'}
-      </Text>
+      {matchedSIMs.length === 0 ? (
+        <>
+          <Text style={styles.emptyText}>No Registered SIM</Text>
+          <Text style={styles.emptySubtext}>
+            Your SIM is not yet detected. Pull down to refresh after SIM detection completes.
+          </Text>
+        </>
+      ) : matchedSlotIndices.length === 0 ? (
+        <>
+          <Text style={styles.emptyText}>No call logs found</Text>
+          <Text style={styles.emptySubtext}>
+            {activeFilter !== 'all'
+              ? `No ${activeFilter} calls`
+              : 'Make some calls to see them here'}
+          </Text>
+        </>
+      ) : (
+        <>
+          <Text style={styles.emptyText}>No call logs from registered SIM</Text>
+          <Text style={styles.emptySubtext}>
+            {activeFilter !== 'all'
+              ? `No ${activeFilter} calls from your registered SIM`
+              : 'Call logs from your registered SIM will appear here'}
+          </Text>
+        </>
+      )}
     </View>
   );
 
@@ -249,7 +330,7 @@ const CallLogsScreen: React.FC = () => {
       </View>
 
       {/* Stats Summary */}
-      {/* <View style={styles.statsContainer}>
+      <View style={styles.statsContainer}>
         <View style={styles.statItem}>
           <Text style={styles.statNumber}>{calculatedCounts.total}</Text>
           <Text style={styles.statLabel}>Total Calls</Text>
@@ -272,7 +353,7 @@ const CallLogsScreen: React.FC = () => {
           </Text>
           <Text style={styles.statLabel}>Missed</Text>
         </View>
-      </View> */}
+      </View>
 
       {/* Call Logs List with Infinite Scroll */}
       <FlatList

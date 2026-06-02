@@ -82,7 +82,6 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
     @ReactMethod
     fun getSMSMessages(lastSyncTimestamp: Double?, promise: Promise) {
         Log.d(TAG, "===== getSMSMessages STARTED =====")
-        Log.d(TAG, "lastSyncTimestamp: $lastSyncTimestamp (${lastSyncTimestamp?.javaClass})")
 
         try {
             // Check permissions first
@@ -92,109 +91,170 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
                 return
             }
 
-            Log.d(TAG, "READ_SMS permission GRANTED, starting query...")
+            Log.d(TAG, "READ_SMS permission GRANTED")
+
+            // Build SIM slot mapping for determining which SIM each SMS belongs to
+            val simSlotMap = buildSIMSlotMap()
+            Log.d(TAG, "SIM slot map built with ${simSlotMap.size} entries")
 
             val contentResolver = reactApplicationContext.contentResolver
             val uri = Uri.parse("content://sms")
 
-            Log.d(TAG, "Content URI: $uri")
-
-            // Use simpler projection first to test
-            val projection = arrayOf(
-                "_id",
-                "address",
-                "body",
-                "date",
-                "type"
-            )
-            // Note: Removed subscription_id to test if that's causing issues
-
-            // NO timestamp filter - fetch ALL messages
-            val selection: String? = null
-            val selectionArgs: Array<String>? = null
-
-            // Sort by date DESCENDING to get latest messages first
-            val sortOrder = "date DESC"
-
-            Log.d(TAG, "Querying SMS: selection=$selection, args=$selectionArgs, sortOrder=$sortOrder")
-
+            // Try with subscription_id column first, fallback without if it doesn't exist
             var cursor: android.database.Cursor? = null
+            var hasSubscriptionIdColumn = false
+            var subIdColumnName: String? = null
+
+            // First try with subscription_id (column name varies by Android version)
+            // Try different column names: "subscription_id", "sub_id", "sim_id"
+            val columnNames = arrayOf("subscription_id", "sub_id", "sim_id")
+
+            for (columnName in columnNames) {
+                try {
+                    val projectionWithSubId = arrayOf(
+                        "_id", "address", "body", "date", "type", columnName
+                    )
+                    cursor = contentResolver.query(uri, projectionWithSubId, null, null, "date DESC")
+                    if (cursor != null) {
+                        // Check if column exists
+                        val subIdColumnIndex = cursor.getColumnIndex(columnName)
+                        if (subIdColumnIndex >= 0) {
+                            hasSubscriptionIdColumn = true
+                            subIdColumnName = columnName
+                            Log.d(TAG, "Query successful with column: $columnName")
+                            break
+                        } else {
+                            cursor.close()
+                            cursor = null
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Query with $columnName failed: ${e.message}")
+                    cursor?.close()
+                    cursor = null
+                }
+            }
+
+            // Fallback without subscription_id if all attempts failed
+            if (cursor == null) {
+                try {
+                    val projectionWithoutSubId = arrayOf(
+                        "_id", "address", "body", "date", "type"
+                    )
+                    cursor = contentResolver.query(uri, projectionWithoutSubId, null, null, "date DESC")
+                    hasSubscriptionIdColumn = false
+                    Log.d(TAG, "Query successful without subscription column")
+                } catch (e2: Exception) {
+                    Log.e(TAG, "Query without subscription column also failed: ${e2.message}")
+                }
+            }
+
+            if (cursor == null) {
+                Log.e(TAG, "Failed to query SMS - cursor is null after all attempts")
+                promise.resolve(Arguments.createArray())
+                return
+            }
+
+            val cursorCount = cursor.count
+            Log.d(TAG, "Cursor count: $cursorCount, hasSubscriptionIdColumn: $hasSubscriptionIdColumn")
+
+            if (cursorCount == 0) {
+                Log.w(TAG, "Cursor returned 0 rows")
+                cursor.close()
+                promise.resolve(Arguments.createArray())
+                return
+            }
+
+            val idIndex = cursor.getColumnIndex("_id")
+            val addressIndex = cursor.getColumnIndex("address")
+            val bodyIndex = cursor.getColumnIndex("body")
+            val dateIndex = cursor.getColumnIndex("date")
+            val typeIndex = cursor.getColumnIndex("type")
+            val subIdIndex = if (hasSubscriptionIdColumn && subIdColumnName != null) {
+                cursor.getColumnIndex(subIdColumnName)
+            } else {
+                -1
+            }
+
+            Log.d(TAG, "Column indices: id=$idIndex, address=$addressIndex, body=$bodyIndex, date=$dateIndex, type=$typeIndex, subId=$subIdIndex (column: $subIdColumnName)")
+
+            // Track SIM slot distribution for debugging
+            val slotDistribution = mutableMapOf<Int, Int>()
+            val subIdDistribution = mutableMapOf<Long, Int>()
             val messages = Arguments.createArray()
 
-            try {
-                Log.d(TAG, "Calling contentResolver.query()...")
-                // Sort by date DESC to get latest messages first
-                cursor = contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)
+            // Limit to 100 messages
+            val maxMessages = 100
+            var processedCount = 0
 
-                if (cursor == null) {
-                    Log.e(TAG, "Cursor is NULL - content resolver returned null")
-                    promise.resolve(messages)
-                    return
-                }
+            while (cursor.moveToNext() && processedCount < maxMessages) {
+                processedCount++
+                val messageId = if (idIndex >= 0) cursor.getString(idIndex) else ""
+                val address = if (addressIndex >= 0) cursor.getString(addressIndex) ?: "" else ""
+                val body = if (bodyIndex >= 0) cursor.getString(bodyIndex) ?: "" else ""
+                val timestamp = if (dateIndex >= 0) cursor.getDouble(dateIndex) else 0.0
+                val type = if (typeIndex >= 0) cursor.getInt(typeIndex) else 0
 
-                val cursorCount = cursor.count
-                Log.d(TAG, "Cursor count: $cursorCount")
-
-                if (cursorCount == 0) {
-                    Log.w(TAG, "Cursor returned 0 rows")
-                    cursor.close()
-                    promise.resolve(messages)
-                    return
-                }
-
-                val idIndex = cursor.getColumnIndex("_id")
-                val addressIndex = cursor.getColumnIndex("address")
-                val bodyIndex = cursor.getColumnIndex("body")
-                val dateIndex = cursor.getColumnIndex("date")
-                val typeIndex = cursor.getColumnIndex("type")
-
-                Log.d(TAG, "Column indices: id=$idIndex, address=$addressIndex, body=$bodyIndex, date=$dateIndex, type=$typeIndex")
-
-                // Limit to 100 messages to prevent memory issues and app crashes
-                // Messages are sorted by date DESC, so we get the LATEST messages
-                val maxMessages = 100
-                var processedCount = 0
-                while (cursor.moveToNext() && processedCount < maxMessages) {
-                    processedCount++
-                    val messageId = if (idIndex >= 0) cursor.getString(idIndex) else ""
-                    val address = if (addressIndex >= 0) cursor.getString(addressIndex) ?: "" else ""
-                    val body = if (bodyIndex >= 0) cursor.getString(bodyIndex) ?: "" else ""
-                    val timestamp = if (dateIndex >= 0) cursor.getDouble(dateIndex) else 0.0
-                    val type = if (typeIndex >= 0) cursor.getInt(typeIndex) else 0
-
-                    // Map type to string
-                    val messageType = when (type) {
-                        Telephony.Sms.MESSAGE_TYPE_INBOX -> "inbox"
-                        Telephony.Sms.MESSAGE_TYPE_SENT -> "sent"
-                        1 -> "inbox"   // Fallback for inbox
-                        2 -> "sent"    // Fallback for sent
-                        else -> "inbox"
+                // Get subscription ID and map to SIM slot
+                val subscriptionId = if (subIdIndex >= 0) {
+                    try {
+                        cursor.getLong(subIdIndex)
+                    } catch (e: Exception) {
+                        -1L
                     }
-
-                    // Log first few messages for debugging (these are the LATEST messages)
-                    if (processedCount <= 3) {
-                        Log.d(TAG, "Message $processedCount (LATEST): id=$messageId, sender=$address, timestamp=$timestamp, type=$messageType")
-                    }
-
-                    messages.pushMap(Arguments.createMap().apply {
-                        putString("_id", messageId)
-                        putString("sender", address)
-                        putString("message", body)
-                        putDouble("timestamp", timestamp)
-                        putString("type", messageType)
-                        putInt("simSlotIndex", -1) // Default to -1 since we're not using subscription_id
-                    })
+                } else {
+                    -1L
                 }
 
-                Log.d(TAG, "Processed $processedCount SMS messages from cursor")
-                Log.d(TAG, "Returning ${messages.size()} SMS messages")
+                // Track subscription ID distribution
+                subIdDistribution[subscriptionId] = (subIdDistribution[subscriptionId] ?: 0) + 1
 
-            } catch (e: Exception) {
-                Log.e(TAG, "Exception while reading cursor", e)
-                throw e
-            } finally {
-                cursor?.close()
+                // Map subscription ID to SIM slot index
+                val simSlotIndex = when {
+                    subscriptionId > 0 && simSlotMap.containsKey(subscriptionId.toString()) -> {
+                        simSlotMap[subscriptionId.toString()]!!
+                    }
+                    subscriptionId == 0L && simSlotMap.containsKey("0") -> {
+                        // Some devices use subscriptionId = 0 for default/first SIM
+                        simSlotMap["0"]!!
+                    }
+                    else -> -1
+                }
+
+                // Track distribution
+                slotDistribution[simSlotIndex] = (slotDistribution[simSlotIndex] ?: 0) + 1
+
+                // Map type to string
+                val messageType = when (type) {
+                    Telephony.Sms.MESSAGE_TYPE_INBOX -> "inbox"
+                    Telephony.Sms.MESSAGE_TYPE_SENT -> "sent"
+                    1 -> "inbox"
+                    2 -> "sent"
+                    else -> "inbox"
+                }
+
+                // Log first few messages
+                if (processedCount <= 5) {
+                    Log.d(TAG, "SMS $processedCount: subId=$subscriptionId, slot=$simSlotIndex, sender=$address")
+                }
+
+                messages.pushMap(Arguments.createMap().apply {
+                    putString("_id", messageId)
+                    putString("sender", address)
+                    putString("message", body)
+                    putDouble("timestamp", timestamp)
+                    putString("type", messageType)
+                    putInt("simSlotIndex", simSlotIndex)
+                    putLong("subscriptionId", subscriptionId)
+                })
             }
+
+            cursor.close()
+
+            Log.d(TAG, "Subscription ID distribution: $subIdDistribution")
+            Log.d(TAG, "SIM slot distribution: $slotDistribution")
+            Log.d(TAG, "SIM slot map used: $simSlotMap")
+            Log.d(TAG, "Returning ${messages.size()} SMS messages")
 
             promise.resolve(messages)
         } catch (e: Exception) {
@@ -291,22 +351,47 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
 
         try {
             if (reactApplicationContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                Log.w(TAG, "READ_PHONE_STATE permission not granted for SIM slot map")
                 return slotMap
             }
 
             val subscriptionManager = reactApplicationContext.getSystemService(android.content.Context.TELEPHONY_SUBSCRIPTION_SERVICE)
-                as? SubscriptionManager ?: return slotMap
+                as? SubscriptionManager
+
+            if (subscriptionManager == null) {
+                Log.w(TAG, "SubscriptionManager not available")
+                return slotMap
+            }
 
             @Suppress("DEPRECATION")
-            val subscriptionInfoList = subscriptionManager.activeSubscriptionInfoList ?: return slotMap
+            val subscriptionInfoList = subscriptionManager.activeSubscriptionInfoList
+
+            if (subscriptionInfoList == null || subscriptionInfoList.isEmpty()) {
+                Log.w(TAG, "No active subscriptions found")
+                return slotMap
+            }
+
+            Log.d(TAG, "Found ${subscriptionInfoList.size} active subscriptions")
 
             for (info in subscriptionInfoList) {
                 val subscriptionId = info.subscriptionId
                 val slotIndex = info.simSlotIndex
+                val iccId = info.iccId
+
                 slotMap[subscriptionId.toString()] = slotIndex
+
+                // Also map by ICCID for fallback
+                if (iccId != null) {
+                    slotMap[iccId] = slotIndex
+                }
+
+                Log.d(TAG, "SIM Slot Map: subId=$subscriptionId, slotIndex=$slotIndex, iccId=$iccId")
             }
+
+            Log.d(TAG, "SIM slot map built with ${slotMap.size} entries")
         } catch (e: Exception) {
-            Log.w(TAG, "Could not build SIM slot map: ${e.message}")
+            Log.e(TAG, "Could not build SIM slot map: ${e.message}")
+            e.printStackTrace()
         }
 
         return slotMap

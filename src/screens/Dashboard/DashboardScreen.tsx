@@ -22,6 +22,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { DrawerActions, useNavigation } from '@react-navigation/native';
 import { useAuth } from '../../context/AuthContext';
+import { useSIMValidation } from '../../context/SIMValidationContext';
+import SIMWarningBanner from '../../components/SIMWarningBanner';
 import COLORS from '../../constants/colors';
 import { SPACING, FONT_SIZE, BORDER_RADIUS } from '../../constants/spacing';
 import { NativeModules } from 'react-native';
@@ -47,6 +49,7 @@ const isTablet = SCREEN_W >= 600;  // Tablets
 
 const DashboardScreen: React.FC = () => {
   const { user, email, logout } = useAuth();
+  const { isValid: isSIMValid, checkSIMStatus } = useSIMValidation();
   const navigation = useNavigation();
   const [simSlots, setSimSlots] = useState<any[]>([]);
   const [isServiceRunning, setIsServiceRunning] = useState(false);
@@ -185,6 +188,9 @@ const DashboardScreen: React.FC = () => {
             </View>
           </View>
         </View>
+
+        {/* ── SIM Warning Banner ───────────────────────────────────────────────── */}
+        <SIMWarningBanner onRefresh={checkSIMStatus} showDetails={true} />
 
         {/* ── How It Works ───────────────────────────────────────────────── */}
         <View style={styles.infoCard}>

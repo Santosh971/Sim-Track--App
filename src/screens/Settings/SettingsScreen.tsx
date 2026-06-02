@@ -688,7 +688,7 @@ const SettingsScreen: React.FC<Props> = () => {
           <SectionTitle title="WiFi Speed Monitoring" />
           <View style={styles.card}>
             {/* Status */}
-            {/* <SettingRow
+          */}   {/* <SettingRow
               title="Status"
               description={
                 wifiStatus === 'idle' ? 'Not initialized' :
@@ -710,7 +710,7 @@ const SettingsScreen: React.FC<Props> = () => {
                   }
                 />
               }
-            /> */}
+            />
 
             <View style={styles.divider} />
 
@@ -746,29 +746,16 @@ const SettingsScreen: React.FC<Props> = () => {
                     <StatusBadge
                       label={
                         isCurrentWifiRegistered === true ? 'Active' :
-                        isCurrentWifiRegistered === false ? 'Not Registered' : 'Unknown'
+                        isCurrentWifiRegistered === false ? 'Inactive' : 'Unknown'
                       }
                       variant={
                         isCurrentWifiRegistered === true ? 'active' :
-                        isCurrentWifiRegistered === false ? 'waiting' : 'default'
+                        isCurrentWifiRegistered === false ? 'error' : 'default'
                       }
                     />
                   }
                 />
                 <View style={styles.divider} />
-                {/* Show warning if current WiFi is not registered */}
-                {isCurrentWifiRegistered === false && currentWifiSSID && (
-                  <>
-                    <View style={styles.warningCard}>
-                      <Text style={styles.warningText}>
-                        ⚠️ "{currentWifiSSID}" is not in your registered WiFi list.
-                        Speed tests will only work on registered networks.
-                        Contact your admin to add this WiFi.
-                      </Text>
-                    </View>
-                    <View style={styles.divider} />
-                  </>
-                )}
               </>
             )}
 
@@ -1168,19 +1155,6 @@ const styles = StyleSheet.create({
   statusMessageContainer: {
     paddingHorizontal: sp(16),
     paddingBottom: sp(14),
-  },
-
-  // ─ Warning Card (for unregistered WiFi) ─────────────────────────────────────
-  warningCard: {
-    backgroundColor: '#FEF3C7',
-    borderRadius: sp(8),
-    padding: sp(12),
-    marginHorizontal: sp(0),
-  },
-  warningText: {
-    fontSize: fs(12),
-    color: '#92400E',
-    lineHeight: fs(18),
   },
 
   // ─ Permissions ────────────────────────────────────────────────────────────
