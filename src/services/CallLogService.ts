@@ -169,7 +169,8 @@ export const CallLogService = {
     slotIndices: number[],
     lastSyncTimestamp?: number | null
   ): Promise<DeviceCallLog[]> {
-    const allLogs = await this.getCallLogs(lastSyncTimestamp);
+    // Get call logs with timestamp filtering
+    const allLogs = await this.getCallLogs(lastSyncTimestamp ?? null);
 
     // If no slot indices provided, return empty array
     if (slotIndices.length === 0) {
@@ -185,6 +186,7 @@ export const CallLogService = {
     }
     console.log('[CallLogService] Call log simSlotIndex distribution:', slotDistribution);
     console.log('[CallLogService] Filtering for slot indices:', slotIndices);
+    console.log('[CallLogService] Timestamp filter:', lastSyncTimestamp ? new Date(lastSyncTimestamp).toISOString() : 'none');
 
     // Filter logs by slot indices
     const filteredLogs = allLogs.filter(log => {

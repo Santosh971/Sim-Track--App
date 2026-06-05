@@ -31,8 +31,8 @@ interface SyncContextValue {
   smsSyncStatus: SyncStatus;
   // Methods
   sync: () => Promise<SyncResult>;
-  syncSMS: () => Promise<{ success: boolean; synced: number; failed: number; message: string }>;
-  syncSMSForRegisteredSim: () => Promise<{ success: boolean; synced: number; failed: number; message: string }>;
+  syncSMS: () => Promise<{ success: boolean; synced: number; failed: number; message: string; error?: string }>;
+  syncSMSForRegisteredSim: () => Promise<{ success: boolean; synced: number; failed: number; message: string; error?: string }>;
   resetSmsSyncLock: () => void;
   setSyncInterval: (minutes: number) => Promise<void>;
   setAutoSyncEnabled: (enabled: boolean) => Promise<void>;
@@ -85,8 +85,8 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       setSyncIntervalState(interval);
       setAutoSyncEnabledState(autoEnabled);
 
-      // Get SMS last sync time
-      const smsLastSync = await SMSService.getLastSync();
+      // Get SMS last sync time (global, not per-SIM)
+      const smsLastSync = await SMSService.getLastSMSSyncTimestamp();
       if (smsLastSync) {
         setSmsLastSyncTime(SMSService.formatLastSync(smsLastSync));
       }
@@ -302,19 +302,28 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       return;
     }
 
+    console.log('[SyncContext] Setting up BackgroundSyncTrigger event listener');
+
     const eventEmitter = new NativeEventEmitter(BackgroundSyncModule);
 
     const subscription = eventEmitter.addListener('BackgroundSyncTrigger', (data: { simIds?: string[]; syncInterval?: number }) => {
-      
+      console.log('[SyncContext] ========== BackgroundSyncTrigger EVENT RECEIVED ==========');
+      console.log('[SyncContext] Event data:', JSON.stringify(data));
+      console.log('[SyncContext] SIM IDs:', data.simIds);
+      console.log('[SyncContext] Sync interval:', data.syncInterval);
 
       // Run syncs SEQUENTIALLY (not parallel) to avoid JS context issues
       setTimeout(async () => {
+        console.log('[SyncContext] Starting call log sync...');
+
         try {
           const callLogResult = await sync();
           console.log('[SyncContext] Call log sync result:', JSON.stringify(callLogResult));
         } catch (err) {
           console.error('[SyncContext] Call log sync FAILED:', err);
         }
+
+        console.log('[SyncContext] Starting SMS sync...');
 
         try {
           const smsResult = await syncSMS();
@@ -323,10 +332,14 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
           console.error('[SyncContext] SMS sync FAILED:', err);
         }
 
+        console.log('[SyncContext] ========== SYNC TRIGGER COMPLETE ==========');
       }, 0);
     });
 
+    console.log('[SyncContext] Event listener registered successfully');
+
     return () => {
+      console.log('[SyncContext] Removing BackgroundSyncTrigger event listener');
       subscription.remove();
     };
   }, [sync, syncSMS]);
@@ -334,14 +347,20 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
   // Initial setup
   useEffect(() => {
     const initializeSync = async () => {
+      console.log('[SyncContext] ========== INITIALIZING SYNC ==========');
+
       // Check if user has matched SIMs or email (authenticated)
       const [email, matchedSIMs] = await Promise.all([
         StorageService.getEmail(),
         SIMManager.getMatchedSIMs(),
       ]);
 
+      console.log('[SyncContext] Email:', email ? 'set' : 'not set');
+      console.log('[SyncContext] Matched SIMs:', matchedSIMs.length);
+
       if (!email && matchedSIMs.length === 0) {
         // User not logged in and no matched SIMs, don't setup sync
+        console.warn('[SyncContext] No user session, skipping sync setup');
         return;
       }
 
@@ -350,6 +369,8 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
         const batteryStatus = await checkAndPromptBatteryOptimization();
         if (!batteryStatus.isIgnoring) {
           console.warn('[SyncContext] Battery optimization is enabled. Background sync may be interrupted.');
+        } else {
+          console.log('[SyncContext] Battery optimization disabled - sync will work properly');
         }
       } catch (error) {
         console.warn('[SyncContext] Failed to check battery optimization:', error);
@@ -358,24 +379,43 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       // Set up SIM IDs in native module for background sync
       if (Platform.OS === 'android' && matchedSIMs.length > 0) {
         const simIds = matchedSIMs.filter(sim => sim.isActive).map(sim => sim.simId);
+        console.log('[SyncContext] Setting SIM IDs in native module:', simIds.length, 'SIMs');
         if (simIds.length > 0) {
           await BackgroundSync.setValidSIMIds(simIds);
+          console.log('[SyncContext] SIM IDs set successfully');
         }
       }
 
       // Set email in native module if available
       if (Platform.OS === 'android' && email) {
         await BackgroundSync.setUserEmail(email);
+        console.log('[SyncContext] Email set in native module');
       }
 
+      // Get auto-sync status DIRECTLY from storage (not from React state)
+      const autoSyncEnabledFromStorage = await StorageService.isAutoSyncEnabled();
+      const syncIntervalFromStorage = await StorageService.getSyncInterval();
+
+      console.log('[SyncContext] Auto-sync enabled (from storage):', autoSyncEnabledFromStorage);
+      console.log('[SyncContext] Sync interval (from storage):', syncIntervalFromStorage, 'minutes');
+
+      // Update React state with values from storage
       await refreshSyncState();
 
       // Start background service if auto-sync is enabled
-      // NOTE: Removed initial sync on mount to prevent UI blocking
-      // Sync will happen in background via the foreground service
-      if (autoSyncEnabled) {
-        await updateBackgroundService(true, syncInterval);
+      // Use value from storage, not from React state (which may not be updated yet)
+      if (autoSyncEnabledFromStorage) {
+        console.log('[SyncContext] Starting background service with interval:', syncIntervalFromStorage, 'minutes');
+        await updateBackgroundService(true, syncIntervalFromStorage);
+
+        // Verify service is running
+        const isRunning = await BackgroundSync.isRunning();
+        console.log('[SyncContext] Background service running:', isRunning);
+      } else {
+        console.log('[SyncContext] Auto-sync is disabled, not starting background service');
       }
+
+      console.log('[SyncContext] ========== SYNC INITIALIZATION COMPLETE ==========');
     };
 
     initializeSync().catch(err => {

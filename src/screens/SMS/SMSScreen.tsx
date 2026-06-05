@@ -328,25 +328,25 @@ const SMSScreen: React.FC = () => {
         ))}
       </View>
 
-      {/* Stats Summary */}
-      {/* <View style={styles.statsContainer}>
+      {/* Stats Summary - Shows counts for registered SIMs only */}
+      <View style={styles.statsContainer}>
         <View style={styles.statItem}>
-          <Text style={styles.statNumber}>{calculatedCounts.total}</Text>
+          <Text style={styles.statNumber}>{counts.total}</Text>
           <Text style={styles.statLabel}>Total SMS</Text>
         </View>
         <View style={styles.statItem}>
           <Text style={[styles.statNumber, { color: COLORS.success }]}>
-            {calculatedCounts.inbox}
+            {counts.inbox}
           </Text>
           <Text style={styles.statLabel}>Inbox</Text>
         </View>
         <View style={styles.statItem}>
           <Text style={[styles.statNumber, { color: COLORS.primary }]}>
-            {calculatedCounts.sent}
+            {counts.sent}
           </Text>
           <Text style={styles.statLabel}>Sent</Text>
         </View>
-      </View> */}
+      </View>
 
       {/* Messages List with Infinite Scroll */}
       <FlatList

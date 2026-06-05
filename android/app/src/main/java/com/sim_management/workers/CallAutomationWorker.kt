@@ -52,7 +52,7 @@ class CallAutomationWorker(
         private const val KEY_API_BASE_URL = "api_base_url"
 
         // API endpoint for call completion (fallback)
-        private const val DEFAULT_API_BASE_URL = "https://simmanagement-2-2.onrender.com/api"
+        private const val DEFAULT_API_BASE_URL = "https://node.simtrackr.b100x.in/api"
 
         // Interval constants (in minutes)
         const val INTERVAL_HOURLY = 60L

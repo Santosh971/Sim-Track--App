@@ -30,7 +30,7 @@ const MainNavigator: React.FC = () => {
         name="Dashboard"
         component={DashboardScreen}
         options={{
-          title: 'SIM Sync',
+          title: 'SIM Manager',
           headerBackVisible: false,
         }}
       />

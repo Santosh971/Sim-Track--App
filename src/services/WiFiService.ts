@@ -149,7 +149,7 @@ export const WiFiService = {
   // ============================================
 
   /**
-   * Get ALL SIM numbers from device
+   * Get ALL SIM numbers from device (only SIMs with phone numbers)
    * Returns array of SIM info with phone numbers
    */
   async getAllSimNumbers(): Promise<SIMInfoForAuth[]> {
@@ -177,6 +177,44 @@ export const WiFiService = {
       return simsWithNumbers;
     } catch (error) {
       console.error('[WiFiService] Error getting SIM numbers:', error);
+      return [];
+    }
+  },
+
+  /**
+   * Get ALL SIM slots from device (including SIMs without phone numbers)
+   * This ensures we try ALL SIMs, not just those with phone numbers
+   * Returns array of SIM info with phone number (if available) and slot index
+   */
+  async getAllSimSlots(): Promise<SIMInfoForAuth[]> {
+    console.log('[WiFiService] Getting ALL SIM slots from device...');
+
+    if (Platform.OS !== 'android') {
+      console.warn('[WiFiService] SIM detection only supported on Android');
+      return [];
+    }
+
+    try {
+      const deviceSIMs = await SIMDetection.getDeviceSIMs();
+      console.log('[WiFiService] Device SIMs:', JSON.stringify(deviceSIMs, null, 2));
+
+      // Format ALL SIMs, including those without phone numbers
+      const allSIMs: SIMInfoForAuth[] = deviceSIMs.map(sim => ({
+        phoneNumber: sim.phoneNumber ? this.normalizePhoneNumber(sim.phoneNumber) : '',
+        slotIndex: sim.slotIndex,
+        carrierName: sim.carrierName || `SIM ${sim.slotIndex + 1}`,
+      }));
+
+      console.log('[WiFiService] Total SIM slots found:', allSIMs.length);
+
+      // Log each SIM for debugging
+      allSIMs.forEach((sim, index) => {
+        console.log(`[WiFiService] SIM ${index + 1}: slot=${sim.slotIndex}, phone=${sim.phoneNumber || 'N/A'}, carrier=${sim.carrierName}`);
+      });
+
+      return allSIMs;
+    } catch (error) {
+      console.error('[WiFiService] Error getting SIM slots:', error);
       return [];
     }
   },
@@ -215,13 +253,15 @@ export const WiFiService = {
   /**
    * Auto-select SIM by trying each one for authentication
    * Returns the first SIM that successfully authenticates
+   * UPDATED: Now tries ALL SIM slots, including those without phone numbers
    * @param deviceId - Device ID for authentication
-   * @param preferredSimNumber - Optional SIM number to try first (useful for reinitialization)
+   * @param preferredSimNumber - Optional SIM number to try first
    */
   async autoSelectSim(deviceId: string, preferredSimNumber?: string): Promise<{
     success: boolean;
     selectedSim?: SelectedSIMData;
     error?: string;
+    triedSIMs?: string[];
   }> {
     console.log('[WiFiService] Starting SIM auto-selection...');
     console.log('[WiFiService] Device ID:', deviceId);
@@ -229,48 +269,76 @@ export const WiFiService = {
       console.log('[WiFiService] Preferred SIM (will try first):', preferredSimNumber);
     }
 
-    // Get all SIM numbers from device
-    const allSIMs = await this.getAllSimNumbers();
+    // Get ALL SIM slots (including those without phone numbers)
+    const allSIMs = await this.getAllSimSlots();
 
     if (allSIMs.length === 0) {
-      console.error('[WiFiService] No SIM cards with phone numbers found');
+      console.error('[WiFiService] No SIM cards found');
       return {
         success: false,
         error: 'No SIM cards found on device. Please ensure SIM is inserted and permissions are granted.',
       };
     }
 
-    console.log(`[WiFiService] Found ${allSIMs.length} SIM(s), attempting auto-auth for each...`);
+    console.log(`[WiFiService] Found ${allSIMs.length} SIM slot(s), will try each one...`);
 
-    // Reorder SIMs: if preferredSimNumber exists, try it first
-    let orderedSIMs = [...allSIMs];
+    // Separate SIMs into: with phone numbers vs without
+    const simsWithNumbers = allSIMs.filter(sim => sim.phoneNumber && sim.phoneNumber.trim() !== '');
+    const simsWithoutNumbers = allSIMs.filter(sim => !sim.phoneNumber || sim.phoneNumber.trim() === '');
+
+    console.log(`[WiFiService] SIMs with phone numbers: ${simsWithNumbers.length}`);
+    console.log(`[WiFiService] SIMs without phone numbers: ${simsWithoutNumbers.length}`);
+
+    // Build ordered list: preferred SIM first, then SIMs with numbers, then SIMs without numbers
+    let orderedSIMs: SIMInfoForAuth[] = [];
+
+    // Add preferred SIM first (if specified and exists)
     if (preferredSimNumber) {
-      // Normalize the preferred number for comparison
       const normalizedPreferred = this.normalizePhoneNumber(preferredSimNumber);
-
-      // Split into preferred (matching) and others
-      const preferredSIMs = orderedSIMs.filter(sim =>
+      const preferredSIMs = simsWithNumbers.filter(sim =>
         this.normalizePhoneNumber(sim.phoneNumber) === normalizedPreferred
       );
-      const otherSIMs = orderedSIMs.filter(sim =>
-        this.normalizePhoneNumber(sim.phoneNumber) !== normalizedPreferred
-      );
-
-      // Preferred SIMs first, then others
-      orderedSIMs = [...preferredSIMs, ...otherSIMs];
-
-      if (preferredSIMs.length > 0) {
-        console.log(`[WiFiService] Reordered SIMs: trying preferred SIM (${preferredSIMs[0].phoneNumber}) first`);
-      } else {
-        console.log(`[WiFiService] Preferred SIM ${preferredSimNumber} not found in device SIMs, trying all available`);
-      }
+      orderedSIMs.push(...preferredSIMs);
     }
+
+    // Add remaining SIMs with numbers (not already added)
+    const remainingSimsWithNumbers = simsWithNumbers.filter(sim => {
+      if (!preferredSimNumber) return true;
+      const normalizedPreferred = this.normalizePhoneNumber(preferredSimNumber);
+      return this.normalizePhoneNumber(sim.phoneNumber) !== normalizedPreferred;
+    });
+    orderedSIMs.push(...remainingSimsWithNumbers);
+
+    // Add SIMs without numbers as last resort (try by slot index)
+    orderedSIMs.push(...simsWithoutNumbers);
+
+    console.log(`[WiFiService] Will try ${orderedSIMs.length} SIM(s) in order:`);
+    orderedSIMs.forEach((sim, idx) => {
+      console.log(`[WiFiService]   ${idx + 1}. Slot ${sim.slotIndex}: ${sim.phoneNumber || 'No phone number'} (${sim.carrierName})`);
+    });
+
+    // Track which SIMs we've tried
+    const triedSIMs: string[] = [];
+    const failedSIMs: { slotIndex: number; phoneNumber: string; reason: string }[] = [];
 
     // Try each SIM until one succeeds
     for (const sim of orderedSIMs) {
-      console.log(`[WiFiService] Trying SIM at slot ${sim.slotIndex}: ${sim.phoneNumber}`);
+      const simIdentifier = sim.phoneNumber || `Slot ${sim.slotIndex}`;
+      console.log(`[WiFiService] Trying SIM: ${simIdentifier} (Slot ${sim.slotIndex})`);
+      triedSIMs.push(simIdentifier);
 
       try {
+        // Skip if no phone number - we can't auth without a phone number
+        if (!sim.phoneNumber || sim.phoneNumber.trim() === '') {
+          console.log(`[WiFiService] Skipping SIM at slot ${sim.slotIndex} - no phone number available`);
+          failedSIMs.push({
+            slotIndex: sim.slotIndex,
+            phoneNumber: 'N/A',
+            reason: 'No phone number available',
+          });
+          continue;
+        }
+
         // Add more detailed logging
         console.log('[WiFiService] Calling wifiApi.autoAuth with:', {
           simNumber: sim.phoneNumber,
@@ -282,7 +350,7 @@ export const WiFiService = {
         console.log('[WiFiService] autoAuth response:', JSON.stringify(response));
 
         if (response.success && response.data?.allowed) {
-          console.log(`[WiFiService] ✓ SIM ${sim.phoneNumber} AUTHENTICATED SUCCESSFULLY`);
+          console.log(`[WiFiService] ✓ SIM ${simIdentifier} AUTHENTICATED SUCCESSFULLY`);
 
           // Create selected SIM data
           const selectedSimData: SelectedSIMData = {
@@ -300,26 +368,45 @@ export const WiFiService = {
           return {
             success: true,
             selectedSim: selectedSimData,
+            triedSIMs,
           };
         } else {
-          console.log(`[WiFiService] ✗ SIM ${sim.phoneNumber} not allowed: ${response.message}`);
+          console.log(`[WiFiService] ✗ SIM ${simIdentifier} not allowed: ${response.message}`);
+          failedSIMs.push({
+            slotIndex: sim.slotIndex,
+            phoneNumber: sim.phoneNumber,
+            reason: response.message || 'Not authorized',
+          });
         }
       } catch (error: any) {
-        console.error(`[WiFiService] ✗ SIM ${sim.phoneNumber} auth failed:`, {
+        console.error(`[WiFiService] ✗ SIM ${simIdentifier} auth failed:`, {
           message: error.message,
           code: error.code,
           response: error.response?.data,
-          stack: error.stack?.split('\n').slice(0, 3).join('\n')
+        });
+        failedSIMs.push({
+          slotIndex: sim.slotIndex,
+          phoneNumber: sim.phoneNumber || 'N/A',
+          reason: error.message || 'Authentication failed',
         });
         // Continue to next SIM
       }
     }
 
-    // No SIM worked
-    console.error('[WiFiService] No authorized SIM found');
+    // All SIMs failed - provide detailed error message
+    console.error('[WiFiService] All SIMs failed authentication');
+    console.error('[WiFiService] Failed SIMs:', failedSIMs);
+
+    const errorMessage = allSIMs.length === 0
+      ? 'No SIM cards found on device. Please insert a SIM and try again.'
+      : simsWithNumbers.length === 0
+        ? 'No SIM cards with phone numbers found. Please ensure your SIM has a phone number.'
+        : `None of the ${triedSIMs.length} SIM(s) are authorized. Please contact your administrator.`;
+
     return {
       success: false,
-      error: 'No authorized SIM found. Please contact administrator.',
+      error: errorMessage,
+      triedSIMs,
     };
   },
 
@@ -634,38 +721,90 @@ export const WiFiService = {
   /**
    * Match current WiFi with config from backend
    * IMPROVED: More flexible matching for dual-band routers
+   * FIXED: Match by SSID even when BSSID doesn't match (Android may return different BSSID)
    */
   matchWiFiWithConfig(
     currentSSID: string | null,
     currentBSSID: string | null,
     wifiConfig: WiFiConfigItem[]
   ): WiFiConfigItem | null {
-    if (!currentSSID) return null;
+    if (!currentSSID) {
+      console.log('[WiFiService] No current SSID, cannot match');
+      return null;
+    }
 
-    // First try exact match
+    console.log('[WiFiService] Matching WiFi:', {
+      currentSSID,
+      currentBSSID,
+      configCount: wifiConfig.length,
+    });
+
+    // Normalize BSSID for comparison (remove colons, convert to lowercase)
+    const normalizeBSSID = (bssid: string | null): string | null => {
+      if (!bssid) return null;
+      return bssid.replace(/[:\-]/g, '').toLowerCase();
+    };
+
+    const normalizedCurrentBSSID = normalizeBSSID(currentBSSID);
+
+    // Step 1: Try exact SSID match with BSSID verification
     for (const config of wifiConfig) {
+      console.log('[WiFiService] Checking config:', {
+        configSSID: config.ssid,
+        configBSSID: config.bssid,
+        configWifiName: config.wifiName,
+      });
+
       if (config.ssid === currentSSID) {
-        // If BSSID is available, verify it too
+        // If both have BSSID, try to verify
         if (currentBSSID && config.bssid) {
-          if (config.bssid.toLowerCase() === currentBSSID.toLowerCase()) {
+          const normalizedConfigBSSID = normalizeBSSID(config.bssid);
+          console.log('[WiFiService] BSSID comparison:', {
+            current: normalizedCurrentBSSID,
+            config: normalizedConfigBSSID,
+            match: normalizedCurrentBSSID === normalizedConfigBSSID,
+          });
+
+          if (normalizedCurrentBSSID === normalizedConfigBSSID) {
+            console.log('[WiFiService] ✅ Matched by SSID + BSSID');
             return config;
           }
+          // BSSID doesn't match but SSID matches
+          // Android may return a different BSSID than the actual router MAC
+          // Still consider this a match since SSID matches
+          console.log('[WiFiService] ⚠️ SSID matches but BSSID differs (Android may return different BSSID)');
+          console.log('[WiFiService] ✅ Matched by SSID (BSSID mismatch ignored)');
+          return config;
         } else {
-          // Match by SSID only
+          // Match by SSID only (no BSSID to verify)
+          console.log('[WiFiService] ✅ Matched by SSID only (no BSSID stored)');
           return config;
         }
       }
     }
 
-    // Try matching by wifiName if ssid doesn't match
+    // Step 2: Try matching by wifiName if ssid doesn't match
     for (const config of wifiConfig) {
       if (config.wifiName === currentSSID) {
+        console.log('[WiFiService] ✅ Matched by wifiName');
         return config;
       }
     }
 
-    // IMPROVED: Try fuzzy matching for dual-band routers (e.g., "Network_2G" vs "Network_5G")
-    // Remove common suffixes like _2G, _5G, _2.4G, _5G, -2G, -5G
+    // Step 3: Try matching BSSID only (in case SSID doesn't match but BSSID does)
+    if (normalizedCurrentBSSID) {
+      for (const config of wifiConfig) {
+        if (config.bssid) {
+          const normalizedConfigBSSID = normalizeBSSID(config.bssid);
+          if (normalizedCurrentBSSID === normalizedConfigBSSID) {
+            console.log('[WiFiService] ✅ Matched by BSSID only');
+            return config;
+          }
+        }
+      }
+    }
+
+    // Step 4: Try fuzzy matching for dual-band routers (e.g., "Network_2G" vs "Network_5G")
     const normalizeSSID = (ssid: string) => {
       return ssid
         .replace(/[-_]?2\.?4[-_]?G$/i, '')
@@ -680,7 +819,7 @@ export const WiFiService = {
     for (const config of wifiConfig) {
       const normalizedConfigSSID = normalizeSSID(config.ssid || '');
       if (normalizedConfigSSID && normalizedCurrentSSID === normalizedConfigSSID) {
-        console.log('[WiFiService] Matched WiFi using fuzzy matching:', {
+        console.log('[WiFiService] ✅ Matched WiFi using fuzzy matching:', {
           current: currentSSID,
           config: config.ssid,
         });
@@ -688,6 +827,7 @@ export const WiFiService = {
       }
     }
 
+    console.log('[WiFiService] ❌ No match found for WiFi:', currentSSID);
     return null;
   },
 

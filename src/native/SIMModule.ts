@@ -7,6 +7,29 @@ import { NativeModules, Platform } from 'react-native';
 import { DeviceSIM } from '../models/SIM';
 
 /**
+ * Result of checking if a mobile number exists in device
+ */
+interface MobileNumberCheckResult {
+  found: boolean;
+  slotIndex?: number;
+  phoneNumber?: string;
+  carrierName?: string;
+  message: string;
+  deviceSIMNumbers?: string[];
+}
+
+/**
+ * SIM info with phone number details
+ */
+interface SIMPhoneNumberInfo {
+  slotIndex: number;
+  phoneNumber: string | null;
+  normalizedNumber: string | null;
+  carrierName: string | null;
+  hasNumber: boolean;
+}
+
+/**
  * Native SIM module interface
  */
 interface SIMModuleInterface {
@@ -24,6 +47,16 @@ interface SIMModuleInterface {
    * Get count of active SIM cards
    */
   getActiveSIMCount(): Promise<number>;
+
+  /**
+   * Check if a specific mobile number exists in the device SIMs
+   */
+  checkMobileNumberInDevice(targetNumber: string): Promise<MobileNumberCheckResult>;
+
+  /**
+   * Get all phone numbers from device SIMs
+   */
+  getAllSIMPhoneNumbers(): Promise<SIMPhoneNumberInfo[]>;
 }
 
 // Get the native module
@@ -93,6 +126,58 @@ export const SIMDetection = {
     } catch (error) {
       console.error('Error getting SIM count:', error);
       return 0;
+    }
+  },
+
+  /**
+   * Check if a specific mobile number exists in the device SIMs
+   * Used for login validation to ensure user's assigned SIM is in the device
+   */
+  checkMobileNumberInDevice: async (targetNumber: string): Promise<MobileNumberCheckResult> => {
+    if (Platform.OS !== 'android') {
+      return {
+        found: false,
+        message: 'SIM detection is only supported on Android',
+      };
+    }
+
+    if (!SIMModule) {
+      return {
+        found: false,
+        message: 'SIM module not available',
+      };
+    }
+
+    try {
+      const result = await SIMModule.checkMobileNumberInDevice(targetNumber);
+      return result;
+    } catch (error: any) {
+      console.error('Error checking mobile number in device:', error);
+      return {
+        found: false,
+        message: error.message || 'Failed to check mobile number',
+      };
+    }
+  },
+
+  /**
+   * Get all phone numbers from device SIMs
+   */
+  getAllSIMPhoneNumbers: async (): Promise<SIMPhoneNumberInfo[]> => {
+    if (Platform.OS !== 'android') {
+      return [];
+    }
+
+    if (!SIMModule) {
+      return [];
+    }
+
+    try {
+      const result = await SIMModule.getAllSIMPhoneNumbers();
+      return result || [];
+    } catch (error) {
+      console.error('Error getting all SIM phone numbers:', error);
+      return [];
     }
   },
 };

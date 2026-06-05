@@ -93,6 +93,51 @@ export const StorageService = {
     await AsyncStorage.removeItem(STORAGE_KEYS.VALID_SIM_IDS);
   },
 
+  // Manually Selected SIM (for manual SIM selection fallback)
+  async getSelectedSIM(): Promise<{
+    slotIndex: number;
+    carrierName: string | null;
+    iccid: string | null;
+  } | null> {
+    const data = await AsyncStorage.getItem(STORAGE_KEYS.SELECTED_SIM);
+    return data ? JSON.parse(data) : null;
+  },
+
+  async setSelectedSIM(sim: {
+    slotIndex: number;
+    carrierName: string | null;
+    iccid: string | null;
+  }): Promise<void> {
+    await AsyncStorage.setItem(STORAGE_KEYS.SELECTED_SIM, JSON.stringify(sim));
+  },
+
+  async removeSelectedSIM(): Promise<void> {
+    await AsyncStorage.removeItem(STORAGE_KEYS.SELECTED_SIM);
+  },
+
+  // Last SMS Sync Timestamp (per SIM number to prevent duplicate syncs)
+  async getLastSMSSyncTimestamp(simNumber?: string): Promise<number | null> {
+    const key = simNumber
+      ? `${STORAGE_KEYS.LAST_SMS_SYNC}_${simNumber}`
+      : STORAGE_KEYS.LAST_SMS_SYNC;
+    const timestamp = await AsyncStorage.getItem(key);
+    return timestamp ? parseInt(timestamp, 10) : null;
+  },
+
+  async setLastSMSSyncTimestamp(timestamp: number, simNumber?: string): Promise<void> {
+    const key = simNumber
+      ? `${STORAGE_KEYS.LAST_SMS_SYNC}_${simNumber}`
+      : STORAGE_KEYS.LAST_SMS_SYNC;
+    await AsyncStorage.setItem(key, timestamp.toString());
+  },
+
+  async removeLastSMSSyncTimestamp(simNumber?: string): Promise<void> {
+    const key = simNumber
+      ? `${STORAGE_KEYS.LAST_SMS_SYNC}_${simNumber}`
+      : STORAGE_KEYS.LAST_SMS_SYNC;
+    await AsyncStorage.removeItem(key);
+  },
+
   // Last Sync Timestamp (per SIM)
   async getLastSync(simId?: string): Promise<number | null> {
     const key = simId ? `${STORAGE_KEYS.LAST_SYNC}_${simId}` : STORAGE_KEYS.LAST_SYNC;

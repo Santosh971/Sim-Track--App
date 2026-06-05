@@ -38,6 +38,7 @@ interface SMSModuleInterface {
   getSMSMessages(lastSyncTimestamp?: number): Promise<DeviceSMS[]>;
   getSMSCount(): Promise<number>;
   getSMSCounts(): Promise<SMSCounts>;
+  getSMSCountsBySlotIndices(slotIndices: string): Promise<SMSCounts>;
 }
 
 const LINKING_ERROR =
@@ -123,6 +124,29 @@ const SMSModule: SMSModuleInterface = {
       };
     } catch (error) {
       console.error('[SMSModule] Error getting SMS counts:', error);
+      return { total: 0, inbox: 0, sent: 0 };
+    }
+  },
+
+  /**
+   * Get SMS counts filtered by SIM slot indices
+   * Only counts SMS from registered/authorized SIMs
+   * @param slotIndices - Array of slot indices to filter by
+   */
+  getSMSCountsBySlotIndices: async (slotIndices: string): Promise<{ total: number; inbox: number; sent: number }> => {
+    if (Platform.OS !== 'android') {
+      return { total: 0, inbox: 0, sent: 0 };
+    }
+
+    try {
+      const counts = await NativeModules.SMSModule.getSMSCountsBySlotIndices(slotIndices);
+      return {
+        total: counts?.total || 0,
+        inbox: counts?.inbox || 0,
+        sent: counts?.sent || 0,
+      };
+    } catch (error) {
+      console.error('[SMSModule] Error getting SMS counts by slot indices:', error);
       return { total: 0, inbox: 0, sent: 0 };
     }
   },

@@ -65,6 +65,10 @@ export const STORAGE_KEYS = {
   WIFI_CONFIG: 'wifi_config',                     // WiFi config array
   WIFI_SIM_ID: 'wifi_sim_id',                     // SIM ID from backend
   WIFI_SELECTED_AT: 'wifi_selected_at',           // When SIM was selected
+  // Manual SIM Selection
+  SELECTED_SIM: 'selected_sim',                   // User manually selected SIM
+  // SMS Sync - Track last sync timestamp to prevent duplicates
+  LAST_SMS_SYNC: 'last_sms_sync_timestamp',       // Global last SMS sync timestamp
 };
 
 // Permission Types

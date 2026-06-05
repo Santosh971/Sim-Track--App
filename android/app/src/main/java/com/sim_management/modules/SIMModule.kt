@@ -240,4 +240,152 @@ class SIMModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
             else -> cleaned
         }
     }
+
+    /**
+     * Check if a specific mobile number exists in the device SIMs
+     * Returns the slot index if found, or -1 if not found
+     */
+    @ReactMethod
+    fun checkMobileNumberInDevice(targetNumber: String, promise: Promise) {
+        try {
+            Log.d(TAG, "checkMobileNumberInDevice called for: $targetNumber")
+
+            // Check permission
+            if (reactApplicationContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                Log.e(TAG, "READ_PHONE_STATE permission not granted")
+                promise.reject("PERMISSION_DENIED", "READ_PHONE_STATE permission not granted")
+                return
+            }
+
+            // Normalize the target number for comparison
+            val normalizedTarget = normalizePhoneNumber(targetNumber)
+            Log.d(TAG, "Normalized target number: $normalizedTarget")
+
+            if (normalizedTarget.isEmpty()) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("found", false)
+                    putString("message", "Invalid phone number format")
+                })
+                return
+            }
+
+            val subscriptionManager = reactApplicationContext.getSystemService(android.content.Context.TELEPHONY_SUBSCRIPTION_SERVICE)
+                as? SubscriptionManager
+
+            if (subscriptionManager == null) {
+                Log.e(TAG, "SubscriptionManager not available")
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("found", false)
+                    putString("message", "Cannot access SIM information on this device")
+                })
+                return
+            }
+
+            // Get all device SIMs
+            @Suppress("DEPRECATION")
+            val subscriptionInfoList: List<SubscriptionInfo>? = subscriptionManager.activeSubscriptionInfoList
+
+            if (subscriptionInfoList.isNullOrEmpty()) {
+                Log.w(TAG, "No active SIMs found in device")
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("found", false)
+                    putString("message", "No SIM cards detected in device")
+                })
+                return
+            }
+
+            Log.d(TAG, "Checking ${subscriptionInfoList.size} SIMs for number: $normalizedTarget")
+
+            // Check each SIM for matching phone number
+            for (info in subscriptionInfoList) {
+                val simPhoneNumber = getPhoneNumber(info)
+                if (simPhoneNumber != null) {
+                    val normalizedSimNumber = normalizePhoneNumber(simPhoneNumber)
+                    Log.d(TAG, "SIM slot ${info.simSlotIndex}: $simPhoneNumber (normalized: $normalizedSimNumber)")
+
+                    if (normalizedSimNumber == normalizedTarget) {
+                        Log.d(TAG, "✅ Match found at slot ${info.simSlotIndex}")
+                        promise.resolve(Arguments.createMap().apply {
+                            putBoolean("found", true)
+                            putInt("slotIndex", info.simSlotIndex)
+                            putString("phoneNumber", simPhoneNumber)
+                            putString("carrierName", info.carrierName?.toString())
+                        })
+                        return
+                    }
+                }
+            }
+
+            // No match found - collect all SIM numbers for error message
+            val simNumbers = subscriptionInfoList.mapNotNull { info ->
+                getPhoneNumber(info)?.let { normalizePhoneNumber(it) }
+            }
+            Log.d(TAG, "❌ No match found. Device SIM numbers: $simNumbers")
+
+            val result = Arguments.createMap().apply {
+                putBoolean("found", false)
+                putString("message", "Mobile number not found in device SIMs")
+                val numbersArray = Arguments.createArray()
+                for (num in simNumbers) {
+                    numbersArray.pushString(num ?: "")
+                }
+                putArray("deviceSIMNumbers", numbersArray)
+            }
+            promise.resolve(result)
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Error checking mobile number in device", e)
+            promise.reject("ERROR", "Failed to check mobile number: ${e.message}")
+        }
+    }
+
+    /**
+     * Get all phone numbers from device SIMs
+     * Useful for displaying which numbers are detected
+     */
+    @ReactMethod
+    fun getAllSIMPhoneNumbers(promise: Promise) {
+        try {
+            // Check permission
+            if (reactApplicationContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                promise.reject("PERMISSION_DENIED", "READ_PHONE_STATE permission not granted")
+                return
+            }
+
+            val subscriptionManager = reactApplicationContext.getSystemService(android.content.Context.TELEPHONY_SUBSCRIPTION_SERVICE)
+                as? SubscriptionManager
+
+            if (subscriptionManager == null) {
+                promise.resolve(Arguments.createArray())
+                return
+            }
+
+            @Suppress("DEPRECATION")
+            val subscriptionInfoList: List<SubscriptionInfo>? = subscriptionManager.activeSubscriptionInfoList
+
+            if (subscriptionInfoList.isNullOrEmpty()) {
+                promise.resolve(Arguments.createArray())
+                return
+            }
+
+            val numbersArray = Arguments.createArray()
+            for (info in subscriptionInfoList) {
+                val phoneNumber = getPhoneNumber(info)
+                val simInfo = Arguments.createMap().apply {
+                    putInt("slotIndex", info.simSlotIndex)
+                    putString("phoneNumber", phoneNumber)
+                    putString("normalizedNumber", phoneNumber?.let { normalizePhoneNumber(it) })
+                    putString("carrierName", info.carrierName?.toString())
+                    putBoolean("hasNumber", !phoneNumber.isNullOrBlank())
+                }
+                numbersArray.pushMap(simInfo)
+            }
+
+            promise.resolve(numbersArray)
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Error getting all SIM phone numbers", e)
+            promise.reject("ERROR", "Failed to get SIM phone numbers: ${e.message}")
+        }
+    }
 }

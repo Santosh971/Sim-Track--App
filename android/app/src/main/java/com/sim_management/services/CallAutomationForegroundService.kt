@@ -76,7 +76,7 @@ class CallAutomationForegroundService : Service() {
         // SharedPreferences for API URL (same as other modules)
         private const val PREFS_NAME = "sim_sync_prefs"
         private const val KEY_API_BASE_URL = "api_base_url"
-        private const val DEFAULT_API_URL = "https://simmanagement-2-2.onrender.com/api"
+        private const val DEFAULT_API_URL = "https://node.simtrackr.b100x.in/api"
 
         private var isRunning = false
         private var currentConfig: JSONObject? = null

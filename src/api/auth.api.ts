@@ -64,13 +64,24 @@ export const authApi = {
 
   /**
    * Get current user profile
+   * NOTE: Backend returns { success, message, data: userObject } directly
+   *       NOT { success, data: { user: userObject } }
    */
   getProfile: async (): Promise<ProfileResponse> => {
     const response = await apiClient.get<ProfileResponse>('/auth/profile');
 
+    // Backend returns user directly in data field
     // Transform user data if present
-    if (response.data.data?.user) {
-      response.data.data.user = transformUser(response.data.data.user);
+    if (response.data.data) {
+      // Cast to any to handle both response formats
+      const data = response.data.data as any;
+      // Check if data is the user object directly (backend format)
+      if (data._id || data.id) {
+        response.data.data = { user: transformUser(data) };
+      } else if (data.user) {
+        // Already in expected format
+        response.data.data.user = transformUser(data.user);
+      }
     }
 
     return response.data;

@@ -73,6 +73,92 @@ export const SIMManager = {
   },
 
   /**
+   * Check if a specific mobile number exists in the device SIMs
+   * Used during login to validate user's assigned mobile number
+   * @param targetNumber - The mobile number to check (with or without country code)
+   * @returns Object with found status, slot index, and message
+   */
+  async checkMobileNumberInDevice(targetNumber: string): Promise<{
+    found: boolean;
+    slotIndex?: number;
+    phoneNumber?: string;
+    carrierName?: string;
+    message: string;
+    deviceSIMNumbers?: string[];
+  }> {
+    if (Platform.OS !== 'android') {
+      return {
+        found: false,
+        message: 'SIM detection is only available on Android devices',
+      };
+    }
+
+    if (!targetNumber) {
+      return {
+        found: false,
+        message: 'No mobile number provided for validation',
+      };
+    }
+
+    try {
+      const result = await SIMDetection.checkMobileNumberInDevice(targetNumber);
+
+      if (result.found) {
+        return {
+          found: true,
+          slotIndex: result.slotIndex,
+          phoneNumber: result.phoneNumber,
+          carrierName: result.carrierName,
+          message: 'Mobile number found in device SIM',
+        };
+      } else {
+        // Extract device SIM numbers for error message
+        const deviceSIMNumbers: string[] = [];
+        if (result.deviceSIMNumbers && Array.isArray(result.deviceSIMNumbers)) {
+          for (const num of result.deviceSIMNumbers) {
+            if (num) deviceSIMNumbers.push(num);
+          }
+        }
+        return {
+          found: false,
+          message: result.message || 'Mobile number not found in device SIMs',
+          deviceSIMNumbers,
+        };
+      }
+    } catch (error: any) {
+      console.error('[SIMManager] Error checking mobile number:', error);
+      return {
+        found: false,
+        message: error.message || 'Failed to check mobile number in device',
+      };
+    }
+  },
+
+  /**
+   * Get all phone numbers from device SIMs
+   * Useful for displaying detected numbers to user
+   */
+  async getAllSIMPhoneNumbers(): Promise<Array<{
+    slotIndex: number;
+    phoneNumber: string | null;
+    normalizedNumber: string | null;
+    carrierName: string | null;
+    hasNumber: boolean;
+  }>> {
+    if (Platform.OS !== 'android') {
+      return [];
+    }
+
+    try {
+      const result = await SIMDetection.getAllSIMPhoneNumbers();
+      return result || [];
+    } catch (error) {
+      console.error('[SIMManager] Error getting all SIM phone numbers:', error);
+      return [];
+    }
+  },
+
+  /**
    * Match company SIMs with device SIMs by phone number
    */
   matchSIMs(companySIMs: CompanySIM[], deviceSIMs: DeviceSIM[]): MatchedSIM[] {
@@ -157,7 +243,7 @@ export const SIMManager = {
    */
   async detectAndMatchSIMs(): Promise<SIMDetectionResult> {
 
-    // Get company SIMs from API
+    // Get company SIMs from API (always fresh from server)
     const companySIMs = await this.fetchCompanySIMs();
 
     if (companySIMs.length === 0) {
@@ -188,7 +274,7 @@ export const SIMManager = {
     const matchedSlotIndices = new Set(matchedSIMs.map(m => m.slotIndex));
     const unmatchedSIMs = deviceSIMs.filter(d => !matchedSlotIndices.has(d.slotIndex));
 
-    // Store matched SIMs
+    // Store matched SIMs (with fresh isActive status from server)
     await this.setMatchedSIMs(matchedSIMs);
 
     // Generate and store device ID if not exists
@@ -200,6 +286,44 @@ export const SIMManager = {
       matchedSIMs,
       unmatchedSIMs,
     };
+  },
+
+  /**
+   * Refresh SIM status from server
+   * Updates isActive status without re-detecting device SIMs
+   * Use this to get latest SIM status without heavy operations
+   */
+  async refreshSIMStatus(): Promise<MatchedSIM[]> {
+    // Get fresh company SIMs from API
+    const companySIMs = await this.fetchCompanySIMs();
+
+    // Get current matched SIMs from storage
+    const currentMatchedSIMs = await this.getMatchedSIMs();
+
+    if (companySIMs.length === 0) {
+      return [];
+    }
+
+    // Create a map of company SIM status for quick lookup
+    const companySIMStatus = new Map<string, boolean>();
+    for (const sim of companySIMs) {
+      companySIMStatus.set(sim.id, sim.isActive);
+    }
+
+    // Update isActive status from fresh server data
+    const updatedMatchedSIMs = currentMatchedSIMs.map(matchedSim => {
+      const serverIsActive = companySIMStatus.get(matchedSim.simId);
+      return {
+        ...matchedSim,
+        // Update isActive from server, but only if SIM is found in server response
+        isActive: serverIsActive !== undefined ? serverIsActive : matchedSim.isActive,
+      };
+    });
+
+    // Store updated matched SIMs
+    await this.setMatchedSIMs(updatedMatchedSIMs);
+
+    return updatedMatchedSIMs;
   },
 
   /**

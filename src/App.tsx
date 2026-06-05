@@ -15,6 +15,7 @@ import Icon from 'react-native-vector-icons/Feather';
 // Screens
 import LoginScreen from './screens/Auth/LoginScreen';
 import OTPScreen from './screens/Auth/OTPScreen';
+import SIMSelectionScreen from './screens/Auth/SIMSelectionScreen';
 import DashboardScreen from './screens/Dashboard/DashboardScreen';
 import SettingsScreen from './screens/Settings/SettingsScreen';
 import PermissionScreen from './screens/Permissions';
@@ -40,6 +41,10 @@ import callAutomationService from './services/CallAutomationService';
 export type RootStackParamList = {
   Login: undefined;
   OTP: { email: string; otp?: string; bypassed?: boolean };
+  SIMSelection: {
+    assignedMobile: string;
+    onSIMSelected: (sim: { slotIndex: number; carrierName: string | null; iccid: string | null }) => void;
+  };
   Main: undefined;
   Permission: undefined;
 };
@@ -133,7 +138,7 @@ const MoreScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
 
   const menuItems = [
     { label: 'Profile', icon: 'user', screen: 'Profile' },
-    { label: 'Sync History', icon: 'activity', screen: 'History' },
+    // { label: 'Sync History', icon: 'activity', screen: 'History' },
     { label: 'Settings', icon: 'settings', screen: 'Settings' },
     { label: 'Help & Support', icon: 'help-circle', screen: 'Help' },
   ];
@@ -141,7 +146,7 @@ const MoreScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>More</Text>
+        {/* <Text style={styles.headerTitle}>More</Text> */}
       </View>
       <View style={styles.menuContainer}>
         {menuItems.map((item, index) => (
@@ -182,7 +187,7 @@ const MoreStackNavigator: React.FC = () => {
         options={{ headerShown: false }}
       />
       <MoreStack.Screen name="Profile" component={ProfileScreen} />
-      <MoreStack.Screen name="History" component={SyncHistoryScreen} options={{ title: 'Sync History' }} />
+      {/* <MoreStack.Screen name="History" component={SyncHistoryScreen} options={{ title: 'Sync History' }} /> */}
       <MoreStack.Screen name="Company" component={CompanyScreen} />
       <MoreStack.Screen name="Settings" component={SettingsScreen} />
       <MoreStack.Screen name="Help" component={HelpScreen} options={{ title: 'Help & Support' }} />
@@ -231,6 +236,11 @@ const AppNavigator: React.FC = () => {
               name="OTP"
               component={OTPScreen}
               options={{ headerShown: true, title: 'Verify OTP' }}
+            />
+            <Stack.Screen
+              name="SIMSelection"
+              component={SIMSelectionScreen}
+              options={{ headerShown: true, title: 'Select SIM' }}
             />
           </>
         ) : (

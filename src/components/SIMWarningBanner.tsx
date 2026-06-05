@@ -1,6 +1,6 @@
 /**
  * SIM Warning Banner
- * Shows a warning when the registered SIM is not detected in the device
+ * Shows a warning when the registered SIM is not detected or inactive
  */
 
 import React from 'react';
@@ -31,6 +31,9 @@ export const SIMWarningBanner: React.FC<SIMWarningBannerProps> = ({
     return null;
   }
 
+  // Count active vs inactive SIMs
+  const activeSIMs = matchedSIMs.filter(sim => sim.isActive);
+  const inactiveSIMs = matchedSIMs.filter(sim => !sim.isActive);
   const hasVirtualSIMs = virtualSIMs.length > 0;
   const hasPhysicalSIMs = physicalSIMs.length > 0;
 
@@ -39,21 +42,30 @@ export const SIMWarningBanner: React.FC<SIMWarningBannerProps> = ({
     return null;
   }
 
+  // Determine the appropriate message
+  let title = 'SIM Not Detected';
+  let message = 'No SIM card detected. Please insert your registered SIM.';
+
+  if (inactiveSIMs.length > 0 && activeSIMs.length === 0) {
+    // All registered SIMs are inactive (admin marked them as inactive)
+    title = 'SIM Inactive';
+    message = 'Your registered SIM has been deactivated. Please contact your administrator.';
+  } else if (hasVirtualSIMs) {
+    // SIM is registered but not physically detected
+    message = 'Your registered SIM is not detected in this device. Data sync is disabled.';
+  }
+
   return (
     <View style={styles.container}>
       <View style={styles.iconContainer}>
         <Icon name="alert-triangle" size={24} color={COLORS.warning} />
       </View>
       <View style={styles.content}>
-        <Text style={styles.title}>SIM Not Detected</Text>
-        <Text style={styles.message}>
-          {hasVirtualSIMs
-            ? 'Your registered SIM is not detected in this device. Data sync is disabled.'
-            : 'No SIM card detected. Please insert your registered SIM.'}
-        </Text>
+        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.message}>{message}</Text>
         {showDetails && (
           <Text style={styles.details}>
-            Registered SIMs: {matchedSIMs.length} | Detected: {physicalSIMs.length}
+            Registered SIMs: {matchedSIMs.length} | Active: {activeSIMs.length} | Detected: {physicalSIMs.length}
           </Text>
         )}
       </View>

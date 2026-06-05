@@ -184,6 +184,7 @@ export interface WiFiContextValue {
   error: string | null;
   isCurrentWifiRegistered: boolean | null;
   currentWifiSSID: string | null;
+  isWifiConnectedButNoSSID: boolean;  // WiFi connected but SSID unavailable (permission issue)
   initialize: (companyId: string, preferredSimNumber?: string) => Promise<void>;
   reinitialize: (companyId: string) => Promise<void>;
   startMonitoring: () => void;
@@ -191,7 +192,7 @@ export interface WiFiContextValue {
   runSpeedTest: () => Promise<SpeedTestResult>;
   refreshStatus: () => Promise<void>;
   validateCurrentWifi: () => Promise<{
-    isRegistered: boolean;
+    isRegistered: boolean | null;
     ssid: string | null;
     matchedConfig: any | null;
   }>;

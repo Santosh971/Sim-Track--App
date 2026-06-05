@@ -6,7 +6,7 @@
  * Fully responsive for all mobile screen sizes
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -18,9 +18,13 @@ import {
   PixelRatio,
   Platform,
   StyleSheet as RNStyleSheet,
+  RefreshControl,
+  AppState,
+  AppStateStatus,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { DrawerActions, useNavigation } from '@react-navigation/native';
+import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '../../context/AuthContext';
 import { useSIMValidation } from '../../context/SIMValidationContext';
 import SIMWarningBanner from '../../components/SIMWarningBanner';
@@ -48,13 +52,63 @@ const isTablet = SCREEN_W >= 600;  // Tablets
 // ─────────────────────────────────────────────────────────────────────────────
 
 const DashboardScreen: React.FC = () => {
-  const { user, email, logout } = useAuth();
-  const { isValid: isSIMValid, checkSIMStatus } = useSIMValidation();
+  const { user, email, logout, refreshUserProfile } = useAuth();
+  const { isValid: isSIMValid, checkSIMStatus, matchedSIMs } = useSIMValidation();
   const navigation = useNavigation();
   const [simSlots, setSimSlots] = useState<any[]>([]);
   const [isServiceRunning, setIsServiceRunning] = useState(false);
   const [hasPermissions, setHasPermissions] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const appStateRef = useRef(AppState.currentState);
 
+  // Refresh all user data from server
+  const refreshAllData = useCallback(async () => {
+    console.log('[Dashboard] Refreshing all data from server...');
+    try {
+      // Refresh user profile from server
+      await refreshUserProfile();
+      // Refresh SIM status from server
+      await checkSIMStatus();
+      // Refresh call status
+      await checkCallStatus();
+      console.log('[Dashboard] Data refresh complete');
+    } catch (error) {
+      console.error('[Dashboard] Error refreshing data:', error);
+    }
+  }, [refreshUserProfile, checkSIMStatus]);
+
+  // Pull-to-refresh handler
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await refreshAllData();
+    setRefreshing(false);
+  }, [refreshAllData]);
+
+  // Refresh data when screen gains focus (navigation)
+  useFocusEffect(
+    useCallback(() => {
+      console.log('[Dashboard] Screen focused - refreshing data');
+      refreshAllData();
+    }, [refreshAllData])
+  );
+
+  // Refresh data when app comes to foreground
+  useEffect(() => {
+    const handleAppStateChange = (nextAppState: AppStateStatus) => {
+      if (appStateRef.current.match(/inactive|background/) && nextAppState === 'active') {
+        console.log('[Dashboard] App came to foreground - refreshing data');
+        refreshAllData();
+      }
+      appStateRef.current = nextAppState;
+    };
+
+    const subscription = AppState.addEventListener('change', handleAppStateChange);
+    return () => {
+      subscription.remove();
+    };
+  }, [refreshAllData]);
+
+  // Initial load
   useEffect(() => {
     checkCallStatus();
   }, []);
@@ -162,6 +216,14 @@ const DashboardScreen: React.FC = () => {
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            colors={[COLORS.primary]}
+            tintColor={COLORS.primary}
+          />
+        }
       >
 
         {/* ── Welcome Card ───────────────────────────────────────────────── */}
@@ -214,14 +276,32 @@ const DashboardScreen: React.FC = () => {
           <SectionTitle title="Account Info" />
           <View style={styles.card}>
             <InfoRow
-              label="Email"
+              label="Email ID:"
               value={user?.email || email || 'N/A'}
             />
             <View style={styles.divider} />
             <InfoRow
-              label="Status"
+              label="Account Status :"
               value={user?.isActive !== false ? 'Active' : 'Inactive'}
               valueColor={user?.isActive !== false ? COLORS.success : COLORS.error}
+            />
+            <View style={styles.divider} />
+            <InfoRow
+              label="SIM Status :"
+              value={
+                matchedSIMs.length === 0
+                  ? 'Not Registered'
+                  : matchedSIMs.some(s => s.isActive)
+                    ? 'Active'
+                    : 'Inactive'
+              }
+              valueColor={
+                matchedSIMs.length === 0
+                  ? COLORS.textLight
+                  : matchedSIMs.some(s => s.isActive)
+                    ? COLORS.success
+                    : COLORS.error
+              }
             />
           </View>
         </View>
@@ -235,7 +315,7 @@ const DashboardScreen: React.FC = () => {
           onPress={handleLogout}
           activeOpacity={0.8}
         >
-          <Text style={styles.logoutText}>🚪 Logout</Text>
+          <Text style={styles.logoutText}> Log Out</Text>
         </TouchableOpacity>
 
       </ScrollView>

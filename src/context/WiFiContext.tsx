@@ -37,6 +37,9 @@ export const WiFiProvider: React.FC<WiFiProviderProps> = ({ children }) => {
   const [isCurrentWifiRegistered, setIsCurrentWifiRegistered] = useState<boolean | null>(null);
   const [currentWifiSSID, setCurrentWifiSSID] = useState<string | null>(null);
 
+  // NEW: Track if WiFi is connected but SSID unavailable (Location permission issue on Android 10+)
+  const [isWifiConnectedButNoSSID, setIsWifiConnectedButNoSSID] = useState(false);
+
   // Track if initialized
   const initializedRef = useRef(false);
   const companyIdRef = useRef<string | null>(null);
@@ -131,18 +134,19 @@ export const WiFiProvider: React.FC<WiFiProviderProps> = ({ children }) => {
       const wifiInfo = await WiFiService.getCurrentWiFiInfo();
       console.log('[WiFiContext] Current WiFi info:', {
         ssid: wifiInfo.ssid,
+        bssid: wifiInfo.bssid,
         isConnected: wifiInfo.isConnected,
         hasValidSSID: wifiInfo.hasValidSSID,
       });
 
-      if (!wifiInfo.isConnected || !wifiInfo.hasValidSSID || !wifiInfo.ssid) {
-        console.log('[WiFiContext] Not connected to WiFi or invalid SSID');
+      // Check if connected to WiFi
+      if (!wifiInfo.isConnected) {
+        console.log('[WiFiContext] Not connected to WiFi');
         setIsCurrentWifiRegistered(false);
         setCurrentWifiSSID(null);
+        setIsWifiConnectedButNoSSID(false);
         return { isRegistered: false, ssid: null, matchedConfig: null };
       }
-
-      setCurrentWifiSSID(wifiInfo.ssid);
 
       // Get registered WiFi config from stored SIM data
       const selectedSim = await WiFiService.getSelectedSimData();
@@ -150,8 +154,39 @@ export const WiFiProvider: React.FC<WiFiProviderProps> = ({ children }) => {
       if (!selectedSim || !selectedSim.wifiConfig || selectedSim.wifiConfig.length === 0) {
         console.log('[WiFiContext] No WiFi config registered');
         setIsCurrentWifiRegistered(false);
-        return { isRegistered: false, ssid: wifiInfo.ssid, matchedConfig: null };
+        setCurrentWifiSSID(null);
+        setIsWifiConnectedButNoSSID(false);
+        return { isRegistered: false, ssid: null, matchedConfig: null };
       }
+
+      // WiFi is connected and we have a registered config
+      // Check if we have SSID (may be unavailable due to Location permission on Android 10+)
+      if (!wifiInfo.hasValidSSID || !wifiInfo.ssid) {
+        // WiFi is connected but SSID is unavailable (likely Location permission issue on Android 10+)
+        // Since we have a registered WiFi config and WiFi is connected, consider it active
+        // The WiFi service will use the registered config for metrics
+        console.log('[WiFiContext] WiFi connected but SSID unavailable - using registered config');
+        console.log('[WiFiContext] Registered WiFi config exists, considering as Active');
+        setIsCurrentWifiRegistered(true);
+        setCurrentWifiSSID(selectedSim.wifiConfig[0].ssid || selectedSim.wifiConfig[0].wifiName || 'WiFi Network');
+        setIsWifiConnectedButNoSSID(true);
+        return {
+          isRegistered: true,
+          ssid: selectedSim.wifiConfig[0].ssid || null,
+          matchedConfig: selectedSim.wifiConfig[0]
+        };
+      }
+
+      // WiFi is connected and we have SSID
+      setIsWifiConnectedButNoSSID(false);
+      setCurrentWifiSSID(wifiInfo.ssid);
+
+      // Log registered configs for debugging
+      console.log('[WiFiContext] Registered WiFi configs:', selectedSim.wifiConfig.map((c: any) => ({
+        ssid: c.ssid,
+        bssid: c.bssid,
+        wifiName: c.wifiName,
+      })));
 
       // Check if current WiFi matches any registered config
       const matchedConfig = WiFiService.matchWiFiWithConfig(
@@ -161,14 +196,38 @@ export const WiFiProvider: React.FC<WiFiProviderProps> = ({ children }) => {
       );
 
       const isRegistered = matchedConfig !== null;
-      console.log('[WiFiContext] Current WiFi registered:', isRegistered, 'SSID:', wifiInfo.ssid);
+      console.log('[WiFiContext] WiFi validation result:', {
+        isRegistered,
+        currentSSID: wifiInfo.ssid,
+        currentBSSID: wifiInfo.bssid,
+        matchedSSID: matchedConfig?.ssid,
+        matchedBSSID: matchedConfig?.bssid,
+      });
 
       setIsCurrentWifiRegistered(isRegistered);
       return { isRegistered, ssid: wifiInfo.ssid, matchedConfig };
     } catch (err: any) {
       console.error('[WiFiContext] Error validating current WiFi:', err);
       setIsCurrentWifiRegistered(false);
+      setIsWifiConnectedButNoSSID(false);
       return { isRegistered: false, ssid: null, matchedConfig: null };
+    }
+  }, []);
+
+  /**
+   * Stop background monitoring
+   * FIXED: Now properly awaits the async stopBackgroundMonitoring
+   * NOTE: Defined before reinitialize to avoid "used before declaration" error
+   */
+  const stopMonitoring = useCallback(async () => {
+    console.log('[WiFiContext] Stopping background monitoring...');
+    setIsMonitoring(false);
+
+    try {
+      await WiFiService.stopBackgroundMonitoring();
+      console.log('[WiFiContext] Background monitoring stopped successfully');
+    } catch (err: any) {
+      console.error('[WiFiContext] Failed to stop background monitoring:', err);
     }
   }, []);
 
@@ -194,6 +253,7 @@ export const WiFiProvider: React.FC<WiFiProviderProps> = ({ children }) => {
     setError(null);
     setIsCurrentWifiRegistered(null);
     setCurrentWifiSSID(null);
+    setIsWifiConnectedButNoSSID(false);
 
     try {
       // Clear stored WiFi data and get the previously used SIM number
@@ -307,22 +367,6 @@ export const WiFiProvider: React.FC<WiFiProviderProps> = ({ children }) => {
   }, [isActive]);
 
   /**
-   * Stop background monitoring
-   * FIXED: Now properly awaits the async stopBackgroundMonitoring
-   */
-  const stopMonitoring = useCallback(async () => {
-    console.log('[WiFiContext] Stopping background monitoring...');
-    setIsMonitoring(false);
-
-    try {
-      await WiFiService.stopBackgroundMonitoring();
-      console.log('[WiFiContext] Background monitoring stopped successfully');
-    } catch (err: any) {
-      console.error('[WiFiContext] Failed to stop background monitoring:', err);
-    }
-  }, []);
-
-  /**
    * Start status polling (when waiting for approval)
    * @deprecated - Not needed with SIM-based auth, kept for backward compatibility
    */
@@ -361,6 +405,7 @@ export const WiFiProvider: React.FC<WiFiProviderProps> = ({ children }) => {
     error,
     isCurrentWifiRegistered,
     currentWifiSSID,
+    isWifiConnectedButNoSSID,
     initialize,
     reinitialize,
     startMonitoring,

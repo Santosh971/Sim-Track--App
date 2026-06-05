@@ -45,8 +45,9 @@ export const SIMValidationProvider: React.FC<SIMValidationProviderProps> = ({ ch
     setState(prev => ({ ...prev, isChecking: true, error: null }));
 
     try {
-      // Get matched SIMs from storage or detect
-      let matchedSIMs = await SIMManager.getMatchedSIMs();
+      // First, refresh SIM status from server to get latest isActive values
+      // This ensures we have up-to-date status even if admin changed it
+      let matchedSIMs = await SIMManager.refreshSIMStatus();
 
       // If no matched SIMs, try to detect them
       if (matchedSIMs.length === 0) {
@@ -55,10 +56,11 @@ export const SIMValidationProvider: React.FC<SIMValidationProviderProps> = ({ ch
       }
 
       // Separate physical and virtual SIMs
+      // Physical SIMs: detected from device AND active on server
       const physicalSIMs = matchedSIMs.filter(sim => sim.isFromDevice && sim.isActive);
       const virtualSIMs = matchedSIMs.filter(sim => !sim.isFromDevice);
 
-      // Valid if at least one physical SIM is detected
+      // Valid if at least one physical SIM is detected AND active
       const isValid = physicalSIMs.length > 0;
 
       console.log('[SIMValidation] Check result:', {

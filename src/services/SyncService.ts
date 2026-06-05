@@ -160,27 +160,62 @@ export const SyncService = {
    * Sync call logs for a specific SIM using simId
    * API: POST /call-logs/sync
    * Batches logs into groups of 500 to avoid network errors
+   *
+   * FIXED: Filters call logs by SIM slot index to prevent duplicates
    */
   async syncBySIM(sim: MatchedSIM): Promise<SyncResult> {
     try {
-      // Get last sync timestamp for this SIM
+      console.log(`[SyncService] ========== SYNC BY SIM: ${sim.simId} ==========`);
+      console.log(`[SyncService] SIM: ${sim.mobileNumber}, Slot Index: ${sim.slotIndex}`);
+
+      // Step 1: Get last sync timestamp for this SIM
       const lastSyncTimestamp = await StorageService.getLastSync(sim.simId);
+      console.log(`[SyncService] Last sync timestamp:`, lastSyncTimestamp ? new Date(lastSyncTimestamp).toISOString() : 'none');
 
-      // Get offline queue first
-      const queuedLogs = await OfflineQueue.getAPIQueue();
+      // Step 2: Record the "sync started" time BEFORE fetching logs
+      const syncStartedAt = Date.now();
+      console.log(`[SyncService] Sync started at: ${new Date(syncStartedAt).toISOString()}`);
 
-      // Get new call logs from device
-      const newLogs = await CallLogService.getCallLogs(lastSyncTimestamp);
+      // Step 3: Get new call logs from device (filtered by SIM slot)
+      // Use getCallLogsBySlotIndices to filter logs by SIM slot
+      const slotIndex = sim.slotIndex ?? -1;
+      console.log(`[SyncService] Fetching call logs for slot index: ${slotIndex}`);
 
-      // Convert to API format
-      const allLogs: APICallLog[] = [
-        ...queuedLogs,
-        ...newLogs.map(log => toAPICallLog(log)),
-      ];
+      let newLogs: DeviceCallLog[] = [];
+      try {
+        if (slotIndex >= 0) {
+          // Filter by specific SIM slot
+          newLogs = await CallLogService.getCallLogsBySlotIndices([slotIndex], lastSyncTimestamp);
+        } else {
+          // Unknown slot - fetch all logs and filter out those with known slots
+          const allLogs = await CallLogService.getCallLogs(lastSyncTimestamp);
+          // Only include logs with unknown slot index (-1)
+          newLogs = allLogs.filter(log => (log.simSlotIndex ?? -1) === -1);
+        }
+      } catch (fetchError: any) {
+        console.error(`[SyncService] Error fetching call logs:`, fetchError.message);
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Failed to read call logs from device: ' + fetchError.message,
+        };
+      }
 
-      if (allLogs.length === 0) {
+      console.log(`[SyncService] Fetched ${newLogs.length} new call logs for SIM ${sim.mobileNumber}`);
+
+      // Step 4: Filter out any logs with timestamp >= syncStartedAt
+      // These are logs that arrived during sync - they'll be synced next time
+      const filteredLogs = newLogs.filter(log => {
+        const logTimestamp = log.timestamp;
+        return logTimestamp < syncStartedAt;
+      });
+
+      console.log(`[SyncService] After timestamp filter: ${filteredLogs.length} logs to sync`);
+
+      if (filteredLogs.length === 0) {
         // Update last sync time even if no logs
-        await StorageService.setLastSync(Date.now(), sim.simId);
+        await StorageService.setLastSync(syncStartedAt, sim.simId);
         return {
           success: true,
           synced: 0,
@@ -188,6 +223,15 @@ export const SyncService = {
           message: 'No new call logs to sync.',
         };
       }
+
+      // Get offline queue (these are already filtered by SIM)
+      const queuedLogs = await OfflineQueue.getAPIQueue();
+
+      // Convert to API format
+      const allLogs: APICallLog[] = [
+        ...queuedLogs,
+        ...filteredLogs.map(log => toAPICallLog(log)),
+      ];
 
       // Use simId (MongoDB ObjectId) for API call
       const simId = sim.simId;
@@ -228,7 +272,8 @@ export const SyncService = {
       }
 
       // Update last sync timestamp for this SIM
-      await StorageService.setLastSync(Date.now(), sim.simId);
+      await StorageService.setLastSync(syncStartedAt, sim.simId);
+      console.log(`[SyncService] Updated last sync for ${sim.mobileNumber} to ${new Date(syncStartedAt).toISOString()}`);
 
       return {
         success: !hasError,
@@ -236,7 +281,7 @@ export const SyncService = {
         failed: totalFailed,
         message: hasError
           ? `Partially synced: ${totalSynced} success, ${totalFailed} failed`
-          : `Successfully synced  call logs`,
+          : `Successfully synced ${totalSynced} call logs`,
       };
     } catch (error: any) {
       console.error(`[SyncService] Sync error for SIM ${sim.simId}:`, error);

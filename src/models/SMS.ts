@@ -67,4 +67,5 @@ export interface SMSSyncResult {
   failed: number;
   message: string;
   error?: string;
+  syncedUnknown?: boolean; // True if messages with unknown slot index were synced
 }

@@ -249,6 +249,49 @@ const PermissionScreen: React.FC<Props> = ({ navigation }) => {
           .then(async () => {
             console.log('[PermissionScreen] SIM detection complete, starting auto sync...');
 
+            // Get matched SIMs and store in native prefs BEFORE starting sync
+            try {
+              const matchedSIMs = await SIMManager.getMatchedSIMs();
+              const activeSimIds = matchedSIMs.filter(sim => sim.isActive).map(sim => sim.simId);
+
+              console.log('[PermissionScreen] Matched SIMs:', matchedSIMs.length);
+              console.log('[PermissionScreen] Active SIM IDs:', activeSimIds);
+
+              // Store SIM IDs in native SharedPreferences for background sync
+              if (activeSimIds.length > 0) {
+                await BackgroundSync.setValidSIMIds(activeSimIds);
+                console.log('[PermissionScreen] SIM IDs stored in native prefs:', activeSimIds.length);
+              } else {
+                console.warn('[PermissionScreen] No active SIM IDs found, using mobile number fallback');
+              }
+
+              // Also store mobile number as fallback (from user profile in AsyncStorage)
+              try {
+                const { StorageService } = require('../../services/StorageService');
+                const mobileNumber = await StorageService.getMobileNumber();
+                if (mobileNumber) {
+                  await BackgroundSync.setMobileNumber(mobileNumber);
+                  console.log('[PermissionScreen] Mobile number stored in native prefs:', mobileNumber);
+                }
+              } catch (mobileErr) {
+                console.error('[PermissionScreen] Error storing mobile number:', mobileErr);
+              }
+
+              // Also store email in native prefs
+              try {
+                const { StorageService } = require('../../services/StorageService');
+                const email = await StorageService.getEmail();
+                if (email) {
+                  await BackgroundSync.setUserEmail(email);
+                  console.log('[PermissionScreen] Email stored in native prefs');
+                }
+              } catch (emailErr) {
+                console.error('[PermissionScreen] Error storing email:', emailErr);
+              }
+            } catch (simErr) {
+              console.error('[PermissionScreen] Error storing SIM IDs:', simErr);
+            }
+
             // Start call log sync
             try {
               const syncResult = await SyncService.sync();
@@ -268,11 +311,19 @@ const PermissionScreen: React.FC<Props> = ({ navigation }) => {
             // Start background sync service
             try {
               const isRunning = await BackgroundSync.isRunning();
+              console.log('[PermissionScreen] Background sync running:', isRunning);
+
               if (!isRunning) {
-                await BackgroundSync.startSync();
+                const startResult = await BackgroundSync.startSync();
+                console.log('[PermissionScreen] Background sync service started:', startResult);
               }
-            } catch (bgErr) {
+            } catch (bgErr: any) {
               console.error('[PermissionScreen] Failed to start background sync:', bgErr);
+
+              // If error is NO_AUTH, show user message
+              if (bgErr?.message?.includes('NO_AUTH') || bgErr?.code === 'NO_AUTH') {
+                console.error('[PermissionScreen] No SIM IDs or mobile number configured for background sync');
+              }
             }
           })
           .catch(err => console.error('[PermissionScreen] SIM detection failed:', err));

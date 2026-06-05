@@ -82,6 +82,7 @@ const SettingsScreen: React.FC<Props> = () => {
     error: wifiError,
     isCurrentWifiRegistered,
     currentWifiSSID,
+    isWifiConnectedButNoSSID,
     initialize: initializeWiFi,
     reinitialize: reinitializeWiFi,
     startMonitoring: startWiFiMonitoring,
@@ -687,8 +688,8 @@ const SettingsScreen: React.FC<Props> = () => {
         <View style={styles.section}>
           <SectionTitle title="WiFi Speed Monitoring" />
           <View style={styles.card}>
-            {/* Status */}
-          */}   {/* <SettingRow
+            {/* Status - commented out for now
+            <SettingRow
               title="Status"
               description={
                 wifiStatus === 'idle' ? 'Not initialized' :
@@ -711,6 +712,7 @@ const SettingsScreen: React.FC<Props> = () => {
                 />
               }
             />
+            */}
 
             <View style={styles.divider} />
 
@@ -741,20 +743,35 @@ const SettingsScreen: React.FC<Props> = () => {
               <>
                 <SettingRow
                   title="Current WiFi"
-                  description={currentWifiSSID || 'Not connected'}
+                  description={
+                    isWifiConnectedButNoSSID
+                      ? currentWifiSSID || 'WiFi Connected'
+                      : currentWifiSSID || 'Not connected'
+                  }
                   right={
                     <StatusBadge
                       label={
-                        isCurrentWifiRegistered === true ? 'Active' :
-                        isCurrentWifiRegistered === false ? 'Inactive' : 'Unknown'
+                        isCurrentWifiRegistered === true
+                          ? 'Active'
+                          : isCurrentWifiRegistered === false
+                          ? 'Inactive'
+                          : 'Unknown'
                       }
                       variant={
-                        isCurrentWifiRegistered === true ? 'active' :
-                        isCurrentWifiRegistered === false ? 'error' : 'default'
+                        isCurrentWifiRegistered === true
+                          ? 'active'
+                          : isCurrentWifiRegistered === false
+                          ? 'error'
+                          : 'default'
                       }
                     />
                   }
                 />
+                {/* {isWifiConnectedButNoSSID && (
+                  <Text style={styles.permissionHint}>
+                    ℹ️ WiFi name unavailable - grant Location permission to see network name. Speed tests are working normally.
+                  </Text>
+                )} */}
                 <View style={styles.divider} />
               </>
             )}
@@ -1054,6 +1071,15 @@ const styles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
     backgroundColor: '#E2E8F0',
     marginHorizontal: sp(16),
+  },
+
+  // Hint text for permission issues
+  permissionHint: {
+    fontSize: fs(11),
+    color: '#F59E0B',
+    paddingHorizontal: sp(16),
+    paddingBottom: sp(8),
+    fontStyle: 'italic',
   },
 
   // ─ Action button ──────────────────────────────────────────────────────────

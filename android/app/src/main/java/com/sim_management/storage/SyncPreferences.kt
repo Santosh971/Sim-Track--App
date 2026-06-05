@@ -41,7 +41,9 @@ class SyncPreferences(context: Context) {
     }
 
     fun isAutoSyncEnabled(): Boolean {
-        return prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, false)
+        // Default to TRUE to match JS StorageService default
+        // This ensures auto-sync works even if user never toggled the setting
+        return prefs.getBoolean(KEY_AUTO_SYNC_ENABLED, true)
     }
 
     fun setAutoSyncEnabled(enabled: Boolean) {

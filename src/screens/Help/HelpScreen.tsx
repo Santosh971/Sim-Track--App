@@ -22,8 +22,8 @@ interface FAQItem {
 
 const faqs: FAQItem[] = [
   {
-    question: 'What is SIM Sync?',
-    answer: 'SIM Sync is an app that automatically Synchronised your call logs and SMS messages to a secure cloud server for backup and monitoring purposes.',
+    question: 'What is SIM Manager?',
+    answer: 'SIM Manager is an app that automatically Synchronised your call logs and SMS messages to a secure cloud server for backup and monitoring purposes.',
   },
   {
     question: 'How does auto-authentication work?',
@@ -152,10 +152,10 @@ const HelpScreen: React.FC = () => {
 
         {/* App Info */}
         <View style={styles.appInfo}>
-          <Text style={styles.appName}>SIM Sync</Text>
+          <Text style={styles.appName}>SIM Manager</Text>
           <Text style={styles.appVersion}>Version 1.0.0</Text>
           <Text style={styles.appCopyright}>
-            © 2024 SIM Sync. All rights reserved.
+            © 2024 SIM Manager. All rights reserved.
           </Text>
         </View>
       </ScrollView>

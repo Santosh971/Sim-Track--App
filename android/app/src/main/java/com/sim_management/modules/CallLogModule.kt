@@ -501,6 +501,7 @@ class CallLogModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     /**
      * Get call log counts by type (total, incoming, outgoing, missed)
      * Returns efficient count query without fetching all call logs
+     * Total is calculated as incoming + outgoing + missed for consistency
      */
     @ReactMethod
     fun getCallLogCounts(promise: Promise) {
@@ -511,18 +512,6 @@ class CallLogModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             }
 
             val contentResolver = reactApplicationContext.contentResolver
-
-            // Get total count
-            val totalCursor = contentResolver.query(
-                CallLog.Calls.CONTENT_URI,
-                arrayOf(CallLog.Calls._ID),
-                null,
-                null,
-                null
-            )
-            val total = if (totalCursor != null) {
-                try { totalCursor.count } finally { totalCursor.close() }
-            } else { 0 }
 
             // Get incoming count (type = 1)
             val incomingCursor = contentResolver.query(
@@ -559,6 +548,10 @@ class CallLogModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             val missed = if (missedCursor != null) {
                 try { missedCursor.count } finally { missedCursor.close() }
             } else { 0 }
+
+            // Calculate total as sum of incoming + outgoing + missed
+            // This ensures Total = Incoming + Outgoing + Missed
+            val total = incoming + outgoing + missed
 
             val result = Arguments.createMap().apply {
                 putInt("total", total)

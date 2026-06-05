@@ -82,6 +82,7 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
     @ReactMethod
     fun getSMSMessages(lastSyncTimestamp: Double?, promise: Promise) {
         Log.d(TAG, "===== getSMSMessages STARTED =====")
+        Log.d(TAG, "lastSyncTimestamp parameter: $lastSyncTimestamp")
 
         try {
             // Check permissions first
@@ -100,6 +101,20 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
             val contentResolver = reactApplicationContext.contentResolver
             val uri = Uri.parse("content://sms")
 
+            // Build selection clause for timestamp filtering
+            val selectionClause = if (lastSyncTimestamp != null && lastSyncTimestamp > 0) {
+                "date > ?"
+            } else {
+                null
+            }
+            val selectionArgs = if (lastSyncTimestamp != null && lastSyncTimestamp > 0) {
+                arrayOf((lastSyncTimestamp.toLong()).toString())
+            } else {
+                null
+            }
+
+            Log.d(TAG, "Timestamp filter: selectionClause=$selectionClause, selectionArgs=${selectionArgs?.contentToString()}")
+
             // Try with subscription_id column first, fallback without if it doesn't exist
             var cursor: android.database.Cursor? = null
             var hasSubscriptionIdColumn = false
@@ -114,7 +129,7 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
                     val projectionWithSubId = arrayOf(
                         "_id", "address", "body", "date", "type", columnName
                     )
-                    cursor = contentResolver.query(uri, projectionWithSubId, null, null, "date DESC")
+                    cursor = contentResolver.query(uri, projectionWithSubId, selectionClause, selectionArgs, "date DESC")
                     if (cursor != null) {
                         // Check if column exists
                         val subIdColumnIndex = cursor.getColumnIndex(columnName)
@@ -141,7 +156,7 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
                     val projectionWithoutSubId = arrayOf(
                         "_id", "address", "body", "date", "type"
                     )
-                    cursor = contentResolver.query(uri, projectionWithoutSubId, null, null, "date DESC")
+                    cursor = contentResolver.query(uri, projectionWithoutSubId, selectionClause, selectionArgs, "date DESC")
                     hasSubscriptionIdColumn = false
                     Log.d(TAG, "Query successful without subscription column")
                 } catch (e2: Exception) {
@@ -235,7 +250,7 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
 
                 // Log first few messages
                 if (processedCount <= 5) {
-                    Log.d(TAG, "SMS $processedCount: subId=$subscriptionId, slot=$simSlotIndex, sender=$address")
+                    Log.d(TAG, "SMS $processedCount: subId=$subscriptionId, slot=$simSlotIndex, sender=$address, timestamp=$timestamp")
                 }
 
                 messages.pushMap(Arguments.createMap().apply {
@@ -254,7 +269,7 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
             Log.d(TAG, "Subscription ID distribution: $subIdDistribution")
             Log.d(TAG, "SIM slot distribution: $slotDistribution")
             Log.d(TAG, "SIM slot map used: $simSlotMap")
-            Log.d(TAG, "Returning ${messages.size()} SMS messages")
+            Log.d(TAG, "Returning ${messages.size()} SMS messages (filtered by timestamp: ${lastSyncTimestamp != null})")
 
             promise.resolve(messages)
         } catch (e: Exception) {
@@ -340,6 +355,140 @@ class SMSModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
             promise.resolve(result)
         } catch (e: Exception) {
             promise.reject("ERROR", "Failed to get SMS counts: ${e.message}")
+        }
+    }
+
+    /**
+     * Get SMS counts filtered by SIM slot indices
+     * Only counts SMS from registered/authorized SIMs
+     * @param slotIndices - Comma-separated string of slot indices (e.g., "0,1")
+     */
+    @ReactMethod
+    fun getSMSCountsBySlotIndices(slotIndices: String, promise: Promise) {
+        try {
+            if (reactApplicationContext.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+                promise.reject("PERMISSION_DENIED", "READ_SMS permission not granted")
+                return
+            }
+
+            // Parse slot indices
+            val slots = if (slotIndices.isNotEmpty()) {
+                slotIndices.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
+            } else {
+                emptySet()
+            }
+
+            Log.d(TAG, "getSMSCountsBySlotIndices: filtering by slots $slots")
+
+            // If no slots specified, return all counts
+            if (slots.isEmpty()) {
+                getSMSCounts(promise)
+                return
+            }
+
+            // Build SIM slot mapping
+            val simSlotMap = buildSIMSlotMap()
+            Log.d(TAG, "SIM slot map: $simSlotMap")
+
+            val contentResolver = reactApplicationContext.contentResolver
+            val uri = Uri.parse("content://sms")
+
+            // Try to get subscription_id column
+            var total = 0
+            var inbox = 0
+            var sent = 0
+
+            // Try different column names for subscription_id
+            val columnNames = arrayOf("subscription_id", "sub_id", "sim_id")
+            var cursor: android.database.Cursor? = null
+            var subIdColumnName: String? = null
+
+            for (columnName in columnNames) {
+                try {
+                    val projection = arrayOf("_id", "type", columnName)
+                    cursor = contentResolver.query(uri, projection, null, null, null)
+                    if (cursor != null) {
+                        val subIdIndex = cursor.getColumnIndex(columnName)
+                        if (subIdIndex >= 0) {
+                            subIdColumnName = columnName
+                            break
+                        } else {
+                            cursor.close()
+                            cursor = null
+                        }
+                    }
+                } catch (e: Exception) {
+                    cursor?.close()
+                    cursor = null
+                }
+            }
+
+            if (cursor != null && subIdColumnName != null) {
+                // We have subscription_id column - filter by it
+                val typeIndex = cursor.getColumnIndex("type")
+                val subIdIndex = cursor.getColumnIndex(subIdColumnName)
+
+                while (cursor.moveToNext()) {
+                    val type = if (typeIndex >= 0) cursor.getInt(typeIndex) else 0
+                    val subscriptionId = if (subIdIndex >= 0) {
+                        try { cursor.getLong(subIdIndex) } catch (e: Exception) { -1L }
+                    } else { -1L }
+
+                    // Map subscription ID to slot index
+                    val simSlotIndex = when {
+                        subscriptionId > 0 && simSlotMap.containsKey(subscriptionId.toString()) -> {
+                            simSlotMap[subscriptionId.toString()]!!
+                        }
+                        subscriptionId == 0L && simSlotMap.containsKey("0") -> {
+                            simSlotMap["0"]!!
+                        }
+                        else -> -1
+                    }
+
+                    // Only count if slot is in our filter list
+                    if (slots.contains(simSlotIndex)) {
+                        total++
+                        when (type) {
+                            1 -> inbox++
+                            2 -> sent++
+                        }
+                    }
+                }
+                cursor.close()
+                Log.d(TAG, "SMS counts by slot indices: total=$total, inbox=$inbox, sent=$sent")
+            } else {
+                // No subscription_id column - cannot filter by SIM
+                // Return all counts with a warning
+                cursor?.close()
+                Log.w(TAG, "Cannot filter SMS by slot - subscription_id column not available")
+
+                // Fallback: return all counts
+                val totalCursor = contentResolver.query(uri, arrayOf("_id"), null, null, null)
+                total = if (totalCursor != null) {
+                    try { totalCursor.count } finally { totalCursor.close() }
+                } else { 0 }
+
+                val inboxCursor = contentResolver.query(uri, arrayOf("_id"), "type = ?", arrayOf("1"), null)
+                inbox = if (inboxCursor != null) {
+                    try { inboxCursor.count } finally { inboxCursor.close() }
+                } else { 0 }
+
+                val sentCursor = contentResolver.query(uri, arrayOf("_id"), "type = ?", arrayOf("2"), null)
+                sent = if (sentCursor != null) {
+                    try { sentCursor.count } finally { sentCursor.close() }
+                } else { 0 }
+            }
+
+            val result = Arguments.createMap().apply {
+                putInt("total", total)
+                putInt("inbox", inbox)
+                putInt("sent", sent)
+            }
+            promise.resolve(result)
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to get SMS counts by slot indices", e)
+            promise.reject("ERROR", "Failed to get SMS counts by slot indices: ${e.message}")
         }
     }
 

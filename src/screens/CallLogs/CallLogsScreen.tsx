@@ -43,12 +43,12 @@ const CallLogsScreen: React.FC = () => {
   const [activeFilter, setActiveFilter] = useState<CallType>('all');
   const [hasMore, setHasMore] = useState(true);
   const [currentPage, setCurrentPage] = useState(0);
-  const [nativeCounts, setNativeCounts] = useState<CallLogCounts>({ total: 0, incoming: 0, outgoing: 0, missed: 0 });
+  const [deviceCounts, setDeviceCounts] = useState<CallLogCounts>({ total: 0, incoming: 0, outgoing: 0, missed: 0 });
   const [matchedSIMs, setMatchedSIMs] = useState<MatchedSIM[]>([]);
   const [matchedSlotIndices, setMatchedSlotIndices] = useState<number[]>([]);
 
-  // Use native counts directly from database (more accurate, no 500 limit)
-  const calculatedCounts: CallLogCounts = nativeCounts;
+  // Use device counts directly from native module (accurate, no filtering)
+  const calculatedCounts: CallLogCounts = deviceCounts;
 
   // Filter logs based on active filter
   const filteredLogs = useMemo(() => {
@@ -61,7 +61,12 @@ const CallLogsScreen: React.FC = () => {
   // Load matched SIMs first, then load filtered call logs
   const loadCallLogs = useCallback(async () => {
     try {
-      // Step 1: Get matched SIMs (registered/authorized SIMs)
+      // Step 1: Get device call log counts directly from native module (accurate)
+      const deviceCountsResult = await CallLogService.getCallLogCounts();
+      setDeviceCounts(deviceCountsResult);
+      console.log('[CallLogsScreen] Device call counts:', deviceCountsResult);
+
+      // Step 2: Get matched SIMs (registered/authorized SIMs)
       let sims = await SIMManager.getMatchedSIMs();
 
       // If no matched SIMs found, try to detect them (might happen if detection wasn't complete)
@@ -104,24 +109,17 @@ const CallLogsScreen: React.FC = () => {
 
       setMatchedSlotIndices(activeSlots);
 
-      // Step 2: Load call logs
+      // Step 3: Load call logs (for display in the list)
       let logs: DeviceCallLog[] = [];
-      let counts: { total: number; incoming: number; outgoing: number; missed: number };
 
       if (activeSlots.length > 0) {
         // Filter call logs by matched SIM slots
-        [logs, counts] = await Promise.all([
-          CallLogService.getCallLogsBySlotIndices(activeSlots),
-          CallLogService.getCallLogCountsBySlotIndices(activeSlots),
-        ]);
+        logs = await CallLogService.getCallLogsBySlotIndices(activeSlots);
         console.log('[CallLogsScreen] Filtered logs:', logs.length, 'for slots:', activeSlots);
       } else {
         // No matched SIMs - load ALL call logs as fallback
         // User will see all calls regardless of which SIM they came from
-        [logs, counts] = await Promise.all([
-          CallLogService.getCallLogs(),
-          CallLogService.getCallLogCounts(),
-        ]);
+        logs = await CallLogService.getCallLogs();
         console.log('[CallLogsScreen] Loaded all logs (no SIM filter):', logs?.length || 0);
       }
 
@@ -137,11 +135,10 @@ const CallLogsScreen: React.FC = () => {
       }
 
       setAllCallLogs(logs || []);
-      setNativeCounts(counts);
     } catch (error) {
       console.error('[CallLogsScreen] Error loading call logs:', error);
       setAllCallLogs([]);
-      setNativeCounts({ total: 0, incoming: 0, outgoing: 0, missed: 0 });
+      setDeviceCounts({ total: 0, incoming: 0, outgoing: 0, missed: 0 });
     } finally {
       setLoading(false);
     }
@@ -188,26 +185,41 @@ const CallLogsScreen: React.FC = () => {
     setRefreshing(false);
   }, [loadCallLogs]);
 
-  const formatDuration = (seconds: number): string => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
-
-  const formatTimestamp = (timestamp: string): string => {
+  const formatTimestamp = (timestamp: number): string => {
+    // Timestamp is in milliseconds from Android CallLog
     const date = new Date(timestamp);
     const now = new Date();
+
+    // Check if date is valid
+    if (isNaN(date.getTime())) {
+      return 'Unknown';
+    }
+
     const isToday = date.toDateString() === now.toDateString();
     const yesterday = new Date(now);
     yesterday.setDate(yesterday.getDate() - 1);
     const isYesterday = date.toDateString() === yesterday.toDateString();
 
+    // Format time in 12-hour format with AM/PM for better readability
+    const hours = date.getHours();
+    const minutes = date.getMinutes();
+    const ampm = hours >= 12 ? 'PM' : 'AM';
+    const displayHours = hours % 12 || 12; // Convert 0 to 12 for 12 AM
+    const displayMinutes = minutes.toString().padStart(2, '0');
+    const timeStr = `${displayHours}:${displayMinutes} ${ampm}`;
+
+    // Format date as DD/MM/YYYY
+    const day = date.getDate().toString().padStart(2, '0');
+    const month = (date.getMonth() + 1).toString().padStart(2, '0');
+    const year = date.getFullYear();
+    const dateStr = `${day}/${month}/${year}`;
+
     if (isToday) {
-      return `Today, ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      return `Today, ${timeStr}`;
     } else if (isYesterday) {
-      return `Yesterday, ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      return `Yesterday, ${timeStr}`;
     }
-    return date.toLocaleDateString() + ', ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `${dateStr}, ${timeStr}`;
   };
 
   const getCallTypeIcon = (type: string): string => {
@@ -239,15 +251,12 @@ const CallLogsScreen: React.FC = () => {
         <Text style={styles.callNumber}>
           {item.contactName || item.phoneNumber}
         </Text>
-        <Text style={styles.callTime}>{formatTimestamp(new Date(item.timestamp).toISOString())}</Text>
+        <Text style={styles.callTime}>{formatTimestamp(item.timestamp)}</Text>
       </View>
       <View style={styles.callDetails}>
         <Text style={[styles.callType, { color: getCallTypeColor(item.callType) }]}>
           {item.callType}
         </Text>
-        {item.duration > 0 && (
-          <Text style={styles.callDuration}>{formatDuration(item.duration)}</Text>
-        )}
       </View>
     </View>
   );
@@ -477,11 +486,6 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.sm,
     fontWeight: '500',
     textTransform: 'capitalize',
-  },
-  callDuration: {
-    fontSize: FONT_SIZE.xs,
-    color: COLORS.textLight,
-    marginTop: SPACING.xs,
   },
   emptyContainer: {
     alignItems: 'center',

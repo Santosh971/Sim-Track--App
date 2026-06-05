@@ -29,7 +29,7 @@ export const AuthService = {
       // Validate email
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       if (!emailRegex.test(email)) {
-        throw new Error('Invalid email address.');
+        throw new Error('Invalid email Id.');
       }
 
       const response = await authApi.sendOTP(email);

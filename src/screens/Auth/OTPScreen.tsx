@@ -1,6 +1,8 @@
 /**
  * OTP Screen - Email OTP verification
  * User must manually enter OTP received via email
+ * Updated: Added mobile number validation during login
+ * Updated: Added manual SIM selection support
  */
 
 import React, { useState, useEffect, useRef } from 'react';
@@ -14,6 +16,7 @@ import {
   Platform,
   ScrollView,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -24,11 +27,20 @@ type Props = NativeStackScreenProps<RootStackParamList, 'OTP'>;
 
 const OTPScreen: React.FC<Props> = ({ route, navigation }) => {
   const { email } = route.params;
-  const { verifyOTP, resendOTP } = useAuth();
+  const { verifyOTP, verifyOTPWithSIM, resendOTP, pendingUserData } = useAuth();
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [countdown, setCountdown] = useState(30);
+  const [pendingMobileValidation, setPendingMobileValidation] = useState<{
+    assignedMobile: string;
+    deviceSIMs: Array<{
+      slotIndex: number;
+      carrierName: string | null;
+      phoneNumber: string | null;
+      iccid: string | null;
+    }>;
+  } | null>(null);
   const inputRefs = useRef<(TextInput | null)[]>([]);
 
   // Countdown timer
@@ -98,7 +110,61 @@ const OTPScreen: React.FC<Props> = ({ route, navigation }) => {
         // Navigation is handled automatically by App.tsx when user state changes
         // No need to navigate manually - the app will switch to authenticated screens
       } else {
-        setError(result.message || 'Invalid OTP. Please try again.');
+        // Check if there's a mobile validation error with device SIMs
+        if (result.mobileValidationError && result.mobileValidationError.deviceSIMs) {
+          const validationError = result.mobileValidationError;
+
+          // Navigate to SIM Selection screen for manual selection
+          navigation.navigate('SIMSelection', {
+            assignedMobile: validationError.assignedMobile || '',
+            onSIMSelected: async (selectedSIM) => {
+              // This callback will be called when user selects a SIM
+              console.log('[OTPScreen] SIM selected:', selectedSIM);
+              // The SIMSelectionScreen will handle the login completion
+            },
+          });
+          return;
+        }
+
+        // Check if there's a mobile validation error without device SIMs
+        if (result.mobileValidationError) {
+          const validationError = result.mobileValidationError;
+
+          // Show detailed alert for mobile validation error
+          let alertMessage = validationError.message;
+
+          if (validationError.type === 'MOBILE_NOT_IN_DEVICE') {
+            const maskedNumber = validationError.assignedMobile
+              ? maskMobileNumber(validationError.assignedMobile)
+              : 'your assigned number';
+
+            alertMessage = `Your assigned mobile number (${maskedNumber}) was not found in this device.\n\n`;
+
+            if (validationError.deviceSIMNumbers && validationError.deviceSIMNumbers.length > 0) {
+              alertMessage += `Detected SIM numbers in this device:\n${validationError.deviceSIMNumbers.map(n => `• ${n}`).join('\n')}\n\n`;
+            } else {
+              alertMessage += 'No SIM phone numbers could be detected in this device.\n\n';
+            }
+
+            alertMessage += 'Please insert the correct SIM card and try again.';
+          }
+
+          Alert.alert(
+            'Login Failed - SIM Verification',
+            alertMessage,
+            [
+              {
+                text: 'Try Again',
+                style: 'default',
+              },
+            ]
+          );
+
+          setError(`Mobile number not found in device. Please use the device with your assigned SIM.`);
+        } else {
+          setError(result.message || 'Invalid OTP. Please try again.');
+        }
+
         setOtp(['', '', '', '', '', '']);
         inputRefs.current[0]?.focus();
       }
@@ -107,6 +173,20 @@ const OTPScreen: React.FC<Props> = ({ route, navigation }) => {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  /**
+   * Mask mobile number for privacy (show first 2 and last 2 digits)
+   */
+  const maskMobileNumber = (mobile: string): string => {
+    if (!mobile) return '';
+    const cleaned = mobile.replace(/[^0-9]/g, '');
+    if (cleaned.length <= 4) return cleaned;
+    const firstPart = cleaned.slice(0, 2);
+    const lastPart = cleaned.slice(-2);
+    const middleLength = cleaned.length - 4;
+    const maskedPart = 'X'.repeat(Math.min(middleLength, 6));
+    return `${firstPart}${maskedPart}${lastPart}`;
   };
 
   const handleResend = async () => {
@@ -136,7 +216,7 @@ const OTPScreen: React.FC<Props> = ({ route, navigation }) => {
         >
           {/* Header */}
           <View style={styles.header}>
-            <Text style={styles.title}>Verify OTP</Text>
+            {/* <Text style={styles.title}>Verify OTP</Text> */}
             <Text style={styles.subtitle}>
               Enter the 6-digit code sent to{'\n'}
               <Text style={styles.emailText}>{email}</Text>
@@ -196,7 +276,7 @@ const OTPScreen: React.FC<Props> = ({ route, navigation }) => {
             style={styles.changeEmailContainer}
             onPress={() => navigation.goBack()}
           >
-            <Text style={styles.changeEmailLink}>Change Email Address</Text>
+            <Text style={styles.changeEmailLink}>Change Email ID</Text>
           </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>

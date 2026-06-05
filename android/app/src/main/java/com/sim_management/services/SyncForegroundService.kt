@@ -42,7 +42,7 @@ class SyncForegroundService : Service() {
         private const val KEY_API_BASE_URL = "api_base_url"
 
         // Default fallback URL
-        private const val DEFAULT_API_BASE_URL = "https://simmanagement-2-2.onrender.com/api"
+        private const val DEFAULT_API_BASE_URL = "https://node.simtrackr.b100x.in/api"
 
         private var isRunning = false
         private var syncIntervalMinutes: Int = 5 // Default 5 minutes
@@ -288,8 +288,19 @@ class SyncForegroundService : Service() {
         }
     }
 
+    /**
+     * Check if React Native JS context is active
+     * Returns true if JS context can receive events, false otherwise
+     */
+    private fun isReactContextActive(): Boolean {
+        val isActive = BackgroundSyncModule.isReactContextActive()
+        Log.d(TAG, "React context active: $isActive")
+        return isActive
+    }
+
     private fun performSync() {
         Log.d(TAG, "========== PERFORMING SYNC ==========")
+        Log.d(TAG, "Time: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())}")
 
         // Ensure wake lock is held during sync
         acquireWakeLock()
@@ -302,26 +313,48 @@ class SyncForegroundService : Service() {
                 // Get SIM IDs for sync
                 val simIds = prefs?.getValidSIMIds()
                 val mobileNumber = prefs?.getMobileNumber()
+                val deviceId = prefs?.getDeviceId()
+                val userEmail = prefs?.getUserEmail()
 
-                Log.d(TAG, "SIM IDs: $simIds, Mobile: $mobileNumber")
+                Log.d(TAG, "SIM IDs: $simIds")
+                Log.d(TAG, "Mobile Number: $mobileNumber")
+                Log.d(TAG, "Device ID: $deviceId")
+                Log.d(TAG, "User Email: $userEmail")
+                Log.d(TAG, "Auto-sync enabled: ${prefs?.isAutoSyncEnabled()}")
+                Log.d(TAG, "Sync interval: ${prefs?.getSyncInterval()} minutes")
 
                 if (!simIds.isNullOrEmpty() || !mobileNumber.isNullOrEmpty()) {
-                    Log.d(TAG, "Step 2: Sending sync trigger to JS...")
 
-                    // Send event to JS (works when app is in foreground or background with JS context)
-                    try {
-                        if (!simIds.isNullOrEmpty()) {
-                            BackgroundSyncModule.sendSyncTriggerEvent(simIds, syncIntervalMinutes)
-                            Log.d(TAG, "Sync trigger sent to JS with ${simIds.size} SIM IDs")
-                        } else if (!mobileNumber.isNullOrEmpty()) {
-                            BackgroundSyncModule.sendSyncTriggerEvent(setOf("legacy_$mobileNumber"), syncIntervalMinutes)
-                            Log.d(TAG, "Legacy sync trigger sent with mobile number")
+                    // Check if React context is active (JS can receive events)
+                    val useContext = isReactContextActive()
+
+                    if (useContext) {
+                        // JS context is active - send event to JS
+                        Log.d(TAG, "Step 2: JS context is ACTIVE - sending event to JS...")
+                        try {
+                            if (!simIds.isNullOrEmpty()) {
+                                Log.d(TAG, "Sending sync event with ${simIds.size} SIM IDs")
+                                BackgroundSyncModule.sendSyncTriggerEvent(simIds, syncIntervalMinutes)
+                                Log.d(TAG, "Sync trigger sent to JS with ${simIds.size} SIM IDs")
+                            } else if (!mobileNumber.isNullOrEmpty()) {
+                                Log.d(TAG, "Sending legacy sync event with mobile number")
+                                BackgroundSyncModule.sendSyncTriggerEvent(setOf("legacy_$mobileNumber"), syncIntervalMinutes)
+                                Log.d(TAG, "Legacy sync trigger sent with mobile number")
+                            }
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error sending sync trigger to JS: ${e.message}", e)
+                            // JS context failed - fallback to headless service
+                            Log.d(TAG, "Falling back to HeadlessSyncService due to JS error...")
+                            startHeadlessSyncService(simIds, mobileNumber)
                         }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error sending sync trigger: ${e.message}", e)
+                    } else {
+                        // JS context is NOT active - use HeadlessSyncService directly
+                        Log.d(TAG, "Step 2: JS context is NOT ACTIVE - using HeadlessSyncService...")
+                        startHeadlessSyncService(simIds, mobileNumber)
                     }
                 } else {
-                    Log.w(TAG, "No SIM IDs or mobile number, skipping sync")
+                    Log.w(TAG, "WARNING: No SIM IDs or mobile number configured!")
+                    Log.w(TAG, "Sync cannot proceed without SIM IDs. Please login and register SIMs.")
                 }
 
                 // Update last sync time
@@ -333,6 +366,27 @@ class SyncForegroundService : Service() {
                 // Keep wake lock for a bit after sync completes
                 delay(5000)
             }
+        }
+    }
+
+    /**
+     * Start HeadlessSyncService for background sync when JS context is not available
+     */
+    private fun startHeadlessSyncService(simIds: Set<String>?, mobileNumber: String?) {
+        try {
+            Log.d(TAG, "========== STARTING HEADLESS SYNC SERVICE ==========")
+            Log.d(TAG, "SIM IDs: ${simIds?.size ?: 0}, Mobile: $mobileNumber")
+
+            HeadlessSyncService.startHeadlessTask(
+                applicationContext,
+                simIds?.toList(),
+                mobileNumber,
+                syncIntervalMinutes
+            )
+
+            Log.d(TAG, "HeadlessSyncService started successfully")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error starting HeadlessSyncService: ${e.message}", e)
         }
     }
 

@@ -13,7 +13,7 @@ import { StorageService } from './StorageService';
 import { SIMManager } from './SIMManager';
 import SMSModule from '../native/SMSModule';
 
-// Storage key for last SMS sync
+// Storage key for last SMS sync (deprecated - using StorageService now)
 const LAST_SMS_SYNC_KEY = 'last_sms_sync_timestamp';
 
 // Maximum messages per API request (reduced to prevent timeouts)
@@ -64,7 +64,7 @@ export const SMSService = {
 
   /**
    * Get SMS messages from device
-   * @param lastSyncTimestamp - Optional timestamp to filter messages after this time
+   * @param lastSyncTimestamp - Optional timestamp to filter messages after this time (prevents duplicates)
    */
   async getSMSMessages(lastSyncTimestamp?: number): Promise<DeviceSMS[]> {
     if (Platform.OS !== 'android') {
@@ -88,9 +88,11 @@ export const SMSService = {
         return [];
       }
 
-      // Fetch ALL SMS messages (no timestamp filter)
-      // Let backend handle deduplication
-      const messages = await SMSModule.getSMSMessages(); // No timestamp = fetch all
+      // Use timestamp filtering to prevent duplicate syncs
+      // Pass lastSyncTimestamp to native module for SQL-level filtering
+      console.log('[SMSService] Fetching SMS with timestamp filter:', lastSyncTimestamp ? new Date(lastSyncTimestamp).toISOString() : 'none');
+
+      const messages = await SMSModule.getSMSMessages(lastSyncTimestamp);
 
       // Log sample messages for debugging
       if (messages.length > 0) {
@@ -101,6 +103,7 @@ export const SMSService = {
           slotDistribution[slot] = (slotDistribution[slot] || 0) + 1;
         }
         console.log('[SMSService] SMS simSlotIndex distribution:', slotDistribution);
+        console.log('[SMSService] Fetched messages count:', messages.length);
 
         // Log first 3 messages
         messages.slice(0, 3).forEach((msg, idx) => {
@@ -110,10 +113,11 @@ export const SMSService = {
             subId: msg.subscriptionId,
             slot: msg.simSlotIndex,
             type: msg.type,
+            timestamp: new Date(msg.timestamp).toISOString(),
           });
         });
       } else {
-        console.warn('[SMSService] No SMS messages returned from native module!');
+        console.log('[SMSService] No new SMS messages to sync (filtered by timestamp or no messages available)');
       }
 
       // Convert native timestamp (number in ms) to ISO string for DeviceSMS
@@ -211,27 +215,47 @@ export const SMSService = {
 
   /**
    * Get SMS counts filtered by SIM slot indices
+   * Uses efficient native query instead of fetching all messages
    * @param slotIndices - Array of SIM slot indices to filter by
    */
   async getSMSCountsBySlotIndices(slotIndices: number[]): Promise<{ total: number; inbox: number; sent: number }> {
-    const filteredMessages = await this.getSMSMessagesBySlotIndices(slotIndices);
+    if (Platform.OS !== 'android') {
+      return { total: 0, inbox: 0, sent: 0 };
+    }
 
-    return {
-      total: filteredMessages.length,
-      inbox: filteredMessages.filter(m => m.type === 'inbox').length,
-      sent: filteredMessages.filter(m => m.type === 'sent').length,
-    };
+    try {
+      // Convert slot indices array to comma-separated string for native module
+      const slotIndicesStr = slotIndices.join(',');
+      console.log('[SMSService] Getting SMS counts for slot indices:', slotIndicesStr);
+
+      // Use native method for efficient counting
+      const counts = await SMSModule.getSMSCountsBySlotIndices(slotIndicesStr);
+      console.log('[SMSService] SMS counts from native:', counts);
+      return counts;
+    } catch (error) {
+      console.error('[SMSService] Error getting SMS counts by slot indices:', error);
+      // Fallback: calculate from loaded messages
+      const filteredMessages = await this.getSMSMessagesBySlotIndices(slotIndices);
+      return {
+        total: filteredMessages.length,
+        inbox: filteredMessages.filter(m => m.type === 'inbox').length,
+        sent: filteredMessages.filter(m => m.type === 'sent').length,
+      };
+    }
   },
 
   /**
    * Sync SMS messages to backend for all active SIMs
    * API: POST /sms/sync
    *
-   * Syncs for all active matched SIMs (both physical and virtual).
+   * Syncs for all physical SIMs, but filters messages by SIM slot to prevent duplicates.
+   * Each SIM only gets messages that belong to it (based on simSlotIndex).
+   * Messages with unknown slot index (-1) are synced ONLY ONCE with the first SIM.
+   *
    * Uses phone number from company SIM data as identifier.
    */
   async sync(): Promise<SMSSyncResult> {
- 
+
     // Check if sync lock is stale (stuck for more than timeout)
     const now = Date.now();
     if (isSyncInProgress && syncLockTime > 0) {
@@ -319,13 +343,23 @@ export const SMSService = {
         };
       }
 
-      // Sync for each physical SIM only
+      // Track synced messages with unknown slot index to prevent duplicates
+      // Messages with unknown slot (-1) will only be synced once with the first SIM
+      let unknownSlotMessagesSynced = false;
+
+      // Sync for each physical SIM
       let totalSynced = 0;
       let totalFailed = 0;
       let hasErrors = false;
 
       for (const sim of physicalSIMs) {
-        const result = await this.syncBySimNumber(sim.phoneNumber);
+        const result = await this.syncBySimNumber(sim.phoneNumber, sim.slotIndex, unknownSlotMessagesSynced);
+
+        // After first SIM syncs unknown slot messages, don't sync them again
+        if (result.syncedUnknown) {
+          unknownSlotMessagesSynced = true;
+        }
+
         if (result.success) {
           totalSynced += result.synced;
         } else {
@@ -334,14 +368,13 @@ export const SMSService = {
         }
       }
 
-
       return {
         success: !hasErrors,
         synced: totalSynced,
         failed: totalFailed,
         message: hasErrors
           ? `Synced ${totalSynced} SMS, ${totalFailed} failed`
-          : `Successfully synced  SMS messages`,
+          : `Successfully synced ${totalSynced} SMS messages`,
       };
     } catch (error: any) {
       console.error('[SMSService] ========== SMS SYNC ERROR ==========');
@@ -365,14 +398,36 @@ export const SMSService = {
   /**
    * Sync SMS messages for a specific SIM using simNumber
    * API: POST /sms/sync
+   * FIXED: Uses "sync started" timestamp to prevent duplicates and message loss
+   * FIXED: Filters messages by SIM slot to prevent syncing same message for multiple SIMs
+   *
+   * @param simNumber - The phone number of the SIM to sync for
+   * @param slotIndex - The slot index of this SIM (0 for SIM1, 1 for SIM2, -1 if unknown)
+   * @param excludeUnknownSlot - If true, skip messages with unknown slot index (-1)
+   *                              This prevents syncing the same "unknown" messages for multiple SIMs
    */
-  async syncBySimNumber(simNumber: string): Promise<SMSSyncResult> {
+  async syncBySimNumber(
+    simNumber: string,
+    slotIndex: number = -1,
+    excludeUnknownSlot: boolean = false
+  ): Promise<SMSSyncResult & { syncedUnknown?: boolean }> {
     try {
+      console.log(`[SMSService] ========== SYNC BY SIM NUMBER: ${simNumber} ==========`);
+      console.log(`[SMSService] Slot index: ${slotIndex}, Exclude unknown: ${excludeUnknownSlot}`);
 
-      // Get SMS messages from device
+      // Step 1: Get last sync timestamp for this SIM
+      const lastSyncTimestamp = await StorageService.getLastSMSSyncTimestamp(simNumber);
+      console.log(`[SMSService] Last sync timestamp for ${simNumber}:`, lastSyncTimestamp ? new Date(lastSyncTimestamp).toISOString() : 'none');
+
+      // Step 2: Record the "sync started" time BEFORE fetching messages
+      // This prevents missing messages that arrive during sync
+      const syncStartedAt = Date.now();
+      console.log(`[SMSService] Sync started at: ${new Date(syncStartedAt).toISOString()}`);
+
+      // Step 3: Get SMS messages from device (filtered by timestamp)
       let deviceMessages: DeviceSMS[] = [];
       try {
-        deviceMessages = await this.getSMSMessages();
+        deviceMessages = await this.getSMSMessages(lastSyncTimestamp || undefined);
       } catch (fetchError: any) {
         console.error(`[SMSService] Error fetching SMS:`, fetchError.message);
         return {
@@ -380,25 +435,90 @@ export const SMSService = {
           synced: 0,
           failed: 0,
           message: 'Failed to read SMS from device: ' + fetchError.message,
+          syncedUnknown: false,
         };
       }
 
       if (deviceMessages.length === 0) {
+        console.log(`[SMSService] No new SMS messages to sync for ${simNumber}`);
+        // Still update the timestamp so we don't keep checking old messages
+        await StorageService.setLastSMSSyncTimestamp(syncStartedAt, simNumber);
         return {
           success: true,
           synced: 0,
           failed: 0,
           message: 'No new SMS messages to sync.',
+          syncedUnknown: false,
         };
       }
 
-      // Limit to 50 messages to prevent crashes
-      const messagesToSync = deviceMessages.slice(0, 50);
+      console.log(`[SMSService] Fetched ${deviceMessages.length} messages from device`);
+
+      // Step 4: Filter messages by SIM slot index
+      // This is the KEY fix to prevent duplicates:
+      // - Messages with known slot index (0, 1, etc.) are synced only for their matching SIM
+      // - Messages with unknown slot (-1) are synced only ONCE with the first SIM
+      let filteredBySIM = deviceMessages;
+      let hasUnknownSlotMessages = false;
+
+      if (slotIndex >= 0) {
+        // We have a valid slot index, filter by it
+        const beforeFilter = deviceMessages.length;
+        filteredBySIM = deviceMessages.filter(msg => {
+          const msgSlotIndex = msg.simSlotIndex ?? -1;
+
+          // Message has known slot - only include if it matches this SIM
+          if (msgSlotIndex >= 0) {
+            return msgSlotIndex === slotIndex;
+          }
+
+          // Message has unknown slot (-1)
+          // If excludeUnknownSlot is true, skip these (they were synced by first SIM)
+          // If excludeUnknownSlot is false, include them (this is the first SIM)
+          if (excludeUnknownSlot) {
+            return false; // Skip unknown slot messages
+          } else {
+            hasUnknownSlotMessages = true;
+            return true; // Include unknown slot messages
+          }
+        });
+        console.log(`[SMSService] Filtered ${beforeFilter} messages to ${filteredBySIM.length} for SIM slot ${slotIndex}`);
+        if (hasUnknownSlotMessages) {
+          console.log(`[SMSService] Included unknown slot messages (will not sync again for other SIMs)`);
+        }
+      } else {
+        // No slot index available - sync all messages
+        console.log(`[SMSService] No slot index available, syncing all ${deviceMessages.length} messages`);
+      }
+
+      // Step 5: Filter out any messages with timestamp >= syncStartedAt
+      // These are messages that arrived after we started syncing - they'll be synced next time
+      const messagesToSync = filteredBySIM.filter(msg => {
+        const msgTimestamp = new Date(msg.timestamp).getTime();
+        return msgTimestamp < syncStartedAt;
+      });
+
+      console.log(`[SMSService] After timestamp filter: ${messagesToSync.length} messages to sync`);
+
+      if (messagesToSync.length === 0) {
+        // Still update timestamp to prevent re-checking
+        await StorageService.setLastSMSSyncTimestamp(syncStartedAt, simNumber);
+        return {
+          success: true,
+          synced: 0,
+          failed: 0,
+          message: 'No new SMS messages to sync.',
+          syncedUnknown: hasUnknownSlotMessages,
+        };
+      }
+
+      // Limit to 100 messages to prevent timeout issues
+      const limitedMessages = messagesToSync.slice(0, 100);
 
       // Convert to API format
-      const messages: APISMS[] = messagesToSync.map(toAPISMS);
+      const messages: APISMS[] = limitedMessages.map(toAPISMS);
 
-      // Sync with timeout
+      // Step 6: Sync with timeout
       let totalSynced = 0;
       let hasError = false;
       let errorMessage = '';
@@ -414,9 +534,12 @@ export const SMSService = {
           timeoutPromise
         ]) as any;
 
-
         if (response && response.success) {
-          totalSynced = response.data?.synced || response.data?.inserted || messages.length;
+          totalSynced = response.data?.synced || response.data?.inserted || limitedMessages.length;
+
+          // Step 7: Update last sync timestamp to "sync started" time on successful sync
+          await StorageService.setLastSMSSyncTimestamp(syncStartedAt, simNumber);
+          console.log(`[SMSService] Updated last sync timestamp for ${simNumber} to ${new Date(syncStartedAt).toISOString()}`);
         } else {
           hasError = true;
           errorMessage = response?.message || 'API returned error';
@@ -428,14 +551,14 @@ export const SMSService = {
         errorMessage = syncError.message || 'Sync failed';
       }
 
-
       return {
         success: !hasError,
         synced: totalSynced,
-        failed: hasError ? messages.length - totalSynced : 0,
+        failed: hasError ? limitedMessages.length - totalSynced : 0,
         message: hasError
           ? `Sync failed: ${errorMessage}`
-          : `Successfully synced  SMS messages`,
+          : `Successfully synced ${totalSynced} SMS messages`,
+        syncedUnknown: hasUnknownSlotMessages,
       };
     } catch (error: any) {
       console.error(`[SMSService] ========== SYNC ERROR ==========`);
@@ -446,6 +569,7 @@ export const SMSService = {
         failed: 0,
         message: 'SMS sync failed: ' + (error.message || 'Unknown error'),
         error: error.message,
+        syncedUnknown: false,
       };
     }
   },
@@ -518,7 +642,29 @@ export const SMSService = {
   },
 
   /**
-   * Get last SMS sync timestamp
+   * Get last SMS sync timestamp for a specific SIM
+   */
+  async getLastSMSSyncTimestamp(simNumber?: string): Promise<number | null> {
+    return StorageService.getLastSMSSyncTimestamp(simNumber);
+  },
+
+  /**
+   * Set last SMS sync timestamp for a specific SIM
+   */
+  async setLastSMSSyncTimestamp(timestamp: number, simNumber?: string): Promise<void> {
+    return StorageService.setLastSMSSyncTimestamp(timestamp, simNumber);
+  },
+
+  /**
+   * Clear last SMS sync timestamp (useful for testing or if corrupted)
+   */
+  async clearLastSMSSyncTimestamp(simNumber?: string): Promise<void> {
+    return StorageService.removeLastSMSSyncTimestamp(simNumber);
+  },
+
+  /**
+   * Get last SMS sync timestamp (legacy method - kept for backward compatibility)
+   * @deprecated Use getLastSMSSyncTimestamp instead
    */
   async getLastSync(): Promise<number | null> {
     const timestamp = await StorageService.getItem(LAST_SMS_SYNC_KEY);
@@ -526,7 +672,8 @@ export const SMSService = {
   },
 
   /**
-   * Clear last SMS sync timestamp (useful for testing or if corrupted)
+   * Clear last SMS sync timestamp (legacy method)
+   * @deprecated Use clearLastSMSSyncTimestamp instead
    */
   async clearLastSync(): Promise<void> {
     await StorageService.removeItem(LAST_SMS_SYNC_KEY);
@@ -646,9 +793,11 @@ export const SMSService = {
       }
 
       console.log('[SMSService] Syncing SMS for registered SIM only:', registeredSIM.phoneNumber);
+      console.log('[SMSService] SIM slot index:', registeredSIM.slotIndex);
 
       // Step 3: Sync only for the registered SIM
-      const result = await this.syncBySimNumber(registeredSIM.phoneNumber);
+      // Pass slotIndex and excludeUnknownSlot=false (this is the only SIM being synced, so include all messages)
+      const result = await this.syncBySimNumber(registeredSIM.phoneNumber, registeredSIM.slotIndex, false);
 
       // Release sync lock
       isSyncInProgress = false;

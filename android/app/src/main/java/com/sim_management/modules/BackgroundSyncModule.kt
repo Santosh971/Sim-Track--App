@@ -19,6 +19,20 @@ class BackgroundSyncModule(reactContext: ReactApplicationContext) : ReactContext
         fun getInstance(): BackgroundSyncModule? = instance
 
         /**
+         * Check if React Native JS context is active
+         * Returns true if JS context can receive events, false otherwise
+         */
+        fun isReactContextActive(): Boolean {
+            val moduleInstance = instance ?: return false
+            return try {
+                moduleInstance.reactApplicationContext.hasActiveCatalystInstance()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error checking React context: ${e.message}")
+                false
+            }
+        }
+
+        /**
          * Called from SyncForegroundService to trigger sync
          * Sends event to JS - the foreground service keeps JS context alive
          */
@@ -41,10 +55,21 @@ class BackgroundSyncModule(reactContext: ReactApplicationContext) : ReactContext
      */
     private fun sendSyncEvent(simIds: Set<String>, syncInterval: Int) {
         try {
+            Log.d(TAG, "========== SEND SYNC EVENT ==========")
             Log.d(TAG, "Sending sync trigger event to JS")
-            Log.d(TAG, "SIM IDs: $simIds, Sync Interval: $syncInterval")
+            Log.d(TAG, "SIM IDs: $simIds")
+            Log.d(TAG, "SIM IDs count: ${simIds.size}")
+            Log.d(TAG, "Sync Interval: $syncInterval")
 
             val reactContext = reactApplicationContext
+
+            // Check if we have active React context
+            if (!reactContext.hasActiveCatalystInstance()) {
+                Log.w(TAG, "WARNING: No active React context! JS may not receive event.")
+                Log.w(TAG, "Consider using HeadlessSyncService instead for true background sync")
+            } else {
+                Log.d(TAG, "React context is active, event should be received")
+            }
 
             // Create params
             val params = Arguments.createMap().apply {
@@ -54,15 +79,19 @@ class BackgroundSyncModule(reactContext: ReactApplicationContext) : ReactContext
                 putString("mobileNumber", prefs.getMobileNumber())
             }
 
+            Log.d(TAG, "Event params: simIds=${simIds.size}, syncInterval=$syncInterval, deviceId=${prefs.getDeviceId()}, mobileNumber=${prefs.getMobileNumber()}")
+
             // Send event to JS
             reactContext
                 .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit("BackgroundSyncTrigger", params)
 
             Log.d(TAG, "Sync trigger event sent successfully")
+            Log.d(TAG, "========== SEND SYNC EVENT COMPLETE ==========")
 
         } catch (e: Exception) {
             Log.e(TAG, "Error sending sync event: ${e.message}", e)
+            Log.e(TAG, "This usually means the React context is not active")
         }
     }
 
