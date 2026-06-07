@@ -52,7 +52,7 @@ class CallAutomationWorker(
         private const val KEY_API_BASE_URL = "api_base_url"
 
         // API endpoint for call completion (fallback)
-        private const val DEFAULT_API_BASE_URL = "https://node.simtrackr.b100x.in/api"
+        private const val DEFAULT_API_BASE_URL = "https://simmanagement-2-3.onrender.com/api"
 
         // Interval constants (in minutes)
         const val INTERVAL_HOURLY = 60L
@@ -71,6 +71,8 @@ class CallAutomationWorker(
             val frequency = config.optString("frequency", "daily")
             val scheduledTime = config.optString("scheduledTime", "09:00")
             val scheduledDay = config.optString("scheduledDay", "monday")
+            val hourlyShiftStart = config.optString("hourlyShiftStartTime", "08:00")
+            val hourlyShiftEnd = config.optString("hourlyShiftEndTime", "20:00")
             val isActive = config.optBoolean("isActive", true)
             val role = config.optString("role", "NONE")
             val targets = config.optJSONArray("targets")
@@ -96,10 +98,10 @@ class CallAutomationWorker(
                 else -> INTERVAL_DAILY
             }
 
-            // Calculate initial delay based on scheduled time
-            val initialDelayMinutes = calculateInitialDelay(frequency, scheduledTime, scheduledDay)
+            // Calculate initial delay based on scheduled time and shift window
+            val initialDelayMinutes = calculateInitialDelay(frequency, scheduledTime, scheduledDay, hourlyShiftStart, hourlyShiftEnd)
 
-            Log.d(TAG, "Scheduling: interval=$intervalMinutes min, delay=$initialDelayMinutes min, time=$scheduledTime")
+            Log.d(TAG, "Scheduling: interval=$intervalMinutes min, delay=$initialDelayMinutes min, time=$scheduledTime, shift=$hourlyShiftStart-$hourlyShiftEnd")
 
             // Create input data
             val inputData = workDataOf(
@@ -130,12 +132,55 @@ class CallAutomationWorker(
         }
 
         /**
-         * Calculate initial delay in minutes based on scheduled time
+         * Calculate initial delay in minutes based on scheduled time and shift window
          */
-        private fun calculateInitialDelay(frequency: String, scheduledTime: String, scheduledDay: String): Long {
+        private fun calculateInitialDelay(
+            frequency: String,
+            scheduledTime: String,
+            scheduledDay: String,
+            hourlyShiftStart: String = "08:00",
+            hourlyShiftEnd: String = "20:00"
+        ): Long {
             if (frequency == "hourly") {
-                Log.d(TAG, "Hourly frequency - starting immediately")
-                return 0 // For hourly, start immediately
+                // For hourly frequency, check if we're currently within the shift window
+                val now = java.util.Calendar.getInstance()
+                val startParts = hourlyShiftStart.split(":")
+                val endParts = hourlyShiftEnd.split(":")
+                val startMinutes = startParts[0].toInt() * 60 + startParts[1].toInt()
+                val endMinutes = endParts[0].toInt() * 60 + endParts[1].toInt()
+                val currentMinutes = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+
+                val isWithinWindow = if (startMinutes == endMinutes) {
+                    true // 24-hour window
+                } else if (startMinutes < endMinutes) {
+                    currentMinutes >= startMinutes && currentMinutes < endMinutes
+                } else {
+                    // Overnight shift
+                    currentMinutes >= startMinutes || currentMinutes < endMinutes
+                }
+
+                if (isWithinWindow) {
+                    // Currently within shift window — start immediately
+                    Log.d(TAG, "Hourly frequency - currently within shift window ($hourlyShiftStart-$hourlyShiftEnd), starting immediately")
+                    return 0
+                }
+
+                // Outside shift window — delay until next shift start
+                val nextStart = java.util.Calendar.getInstance()
+                nextStart.set(java.util.Calendar.HOUR_OF_DAY, startParts[0].toInt())
+                nextStart.set(java.util.Calendar.MINUTE, startParts[1].toInt())
+                nextStart.set(java.util.Calendar.SECOND, 0)
+                nextStart.set(java.util.Calendar.MILLISECOND, 0)
+
+                if (nextStart.before(now) || nextStart == now) {
+                    nextStart.add(java.util.Calendar.DAY_OF_MONTH, 1)
+                }
+
+                val delayMillis = nextStart.timeInMillis - now.timeInMillis
+                val delayMinutes = maxOf(0, delayMillis / (60 * 1000))
+
+                Log.d(TAG, "Hourly frequency - outside shift window, next shift starts in $delayMinutes minutes")
+                return delayMinutes
             }
 
             try {
@@ -235,6 +280,7 @@ class CallAutomationWorker(
 
             // Get call configuration
             val role = config.optString("role", "NONE")
+            val frequency = config.optString("frequency", "daily")
             val targets = config.optJSONArray("targets")
             val callDuration = config.optInt("callDuration", 10)
             val simSlotIndex = config.optInt("simSlotIndex", 0)
@@ -251,6 +297,35 @@ class CallAutomationWorker(
             if (role != "CALLER") {
                 Log.d(TAG, "Not a CALLER (role=$role), skipping execution")
                 return@withContext Result.success()
+            }
+
+            // For hourly frequency, check if we're within the shift window
+            if (frequency == "hourly") {
+                val hourlyShiftStart = config.optString("hourlyShiftStartTime", "08:00")
+                val hourlyShiftEnd = config.optString("hourlyShiftEndTime", "20:00")
+                val startParts = hourlyShiftStart.split(":")
+                val endParts = hourlyShiftEnd.split(":")
+                val startMinutes = startParts[0].toInt() * 60 + startParts[1].toInt()
+                val endMinutes = endParts[0].toInt() * 60 + endParts[1].toInt()
+
+                val now = java.util.Calendar.getInstance()
+                val currentMinutes = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+
+                val isWithinWindow = if (startMinutes == endMinutes) {
+                    true // 24-hour window
+                } else if (startMinutes < endMinutes) {
+                    currentMinutes >= startMinutes && currentMinutes < endMinutes
+                } else {
+                    // Overnight shift
+                    currentMinutes >= startMinutes || currentMinutes < endMinutes
+                }
+
+                if (!isWithinWindow) {
+                    Log.d(TAG, "Outside shift window ($hourlyShiftStart-$hourlyShiftEnd), current time=$currentMinutes min. Skipping execution.")
+                    return@withContext Result.success()
+                }
+
+                Log.d(TAG, "Within shift window ($hourlyShiftStart-$hourlyShiftEnd), proceeding with calls")
             }
 
             if (targets == null || targets.length() == 0) {

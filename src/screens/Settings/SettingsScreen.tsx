@@ -56,7 +56,7 @@ const isTablet = SCREEN_W >= 600;
 // ─────────────────────────────────────────────────────────────────────────────
 
 const SettingsScreen: React.FC<Props> = () => {
-  const { user, email, logout } = useAuth();
+  const { user, email, logout, refreshUserProfile } = useAuth();
   const {
     autoSyncEnabled,
     syncInterval,
@@ -71,6 +71,7 @@ const SettingsScreen: React.FC<Props> = () => {
     smsLastSyncTime,
     syncSMS,
     refreshSyncState,
+    dataSyncEnabled,
   } = useSync();
 
   const {
@@ -177,6 +178,12 @@ const SettingsScreen: React.FC<Props> = () => {
   useEffect(() => {
     checkPermissions();
     loadCallAutomationStatus();
+    // Fetch latest user profile from server to update dataSync status
+    refreshUserProfile().then(() => {
+      return refreshSyncState();
+    }).catch(err => {
+      console.error('[Settings] Error refreshing profile:', err);
+    });
   }, []);
 
   useEffect(() => {
@@ -233,6 +240,8 @@ const SettingsScreen: React.FC<Props> = () => {
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
     try {
+      // Fetch latest user profile to update dataSync status from server
+      await refreshUserProfile();
       await Promise.all([loadCallAutomationStatus(), refreshSyncState()]);
     } catch (error) {
       console.error('[Settings] Error during refresh:', error);
@@ -286,6 +295,10 @@ const SettingsScreen: React.FC<Props> = () => {
   };
 
   const handleAutoSyncToggle = async (enabled: boolean) => {
+    // Don't allow enabling auto sync if data sync is disabled by admin
+    if (enabled && !dataSyncEnabled) {
+      return;
+    }
     await setAutoSyncEnabled(enabled);
   };
 
@@ -471,16 +484,25 @@ const SettingsScreen: React.FC<Props> = () => {
           <View style={styles.card}>
             <SettingRow
               title="Auto Sync"
-              description="Automatically sync call logs"
+              description={dataSyncEnabled ? 'Automatically sync call logs' : 'Data sync is disabled by admin'}
               right={
                 <Switch
-                  value={autoSyncEnabled}
+                  value={dataSyncEnabled ? autoSyncEnabled : false}
                   onValueChange={handleAutoSyncToggle}
                   trackColor={{ false: '#E2E8F0', true: '#3B82F6' }}
                   thumbColor="#FFFFFF"
+                  disabled={!dataSyncEnabled}
                 />
               }
             />
+            {!dataSyncEnabled && (
+              <View style={styles.dataSyncDisabledBanner}>
+                <Icon name="alert-circle" size={16} color="#D97706" />
+                <Text style={styles.dataSyncDisabledText}>
+                  Data sync is disabled by admin. Contact your administrator to re-enable syncing.
+                </Text>
+              </View>
+            )}
             <View style={styles.divider} />
             <SettingRow
               title="Manual Sync"
@@ -490,7 +512,7 @@ const SettingsScreen: React.FC<Props> = () => {
                 <ActionButton
                   label={isSyncing ? 'Syncing...' : 'Sync Now'}
                   onPress={handleManualSync}
-                  disabled={isSyncing}
+                  disabled={isSyncing || !dataSyncEnabled}
                 />
               }
             />
@@ -550,7 +572,7 @@ const SettingsScreen: React.FC<Props> = () => {
                 <ActionButton
                   label={isSmsSyncing ? 'Syncing...' : 'Sync SMS'}
                   onPress={handleManualSmsSync}
-                  disabled={isSmsSyncing}
+                  disabled={isSmsSyncing || !dataSyncEnabled}
                 />
               }
             />
@@ -1212,6 +1234,21 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: fs(14),
     fontWeight: '600',
+  },
+
+  // ─ Data sync disabled banner ──────────────────────────────────────────
+  dataSyncDisabledBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: sp(16),
+    paddingBottom: sp(12),
+    gap: sp(8),
+  },
+  dataSyncDisabledText: {
+    fontSize: fs(12),
+    color: '#92400E',
+    lineHeight: fs(17),
+    flex: 1,
   },
 
   // ─ Logout ─────────────────────────────────────────────────────────────────

@@ -17,7 +17,8 @@ const transformUser = (apiUser: any): User => {
     role: apiUser.role || 'user',
     companyId: apiUser.companyId || apiUser.company_id || null,
     emailVerified: apiUser.emailVerified ?? apiUser.email_verified ?? false,
-    isActive: apiUser.isActive ?? apiUser.is_active ?? true, // Default to true if not provided
+    isActive: apiUser.isActive ?? apiUser.is_active ?? true,
+    dataSync: apiUser.dataSync ?? true, // Default to true for backward compatibility
     lastLogin: apiUser.lastLogin || apiUser.last_login || null,
     createdAt: apiUser.createdAt || apiUser.created_at || '',
     updatedAt: apiUser.updatedAt || apiUser.updated_at || '',
@@ -56,7 +57,7 @@ export const authApi = {
    * Resend OTP to email
    */
   resendOTP: async (email: string): Promise<OTPResponse> => {
-    const response = await apiClient.post<OTPResponse>('/auth/send-otp', {
+    const response = await apiClient.post<OTPResponse>('/auth/resend-otp', {
       email,
     });
     return response.data;

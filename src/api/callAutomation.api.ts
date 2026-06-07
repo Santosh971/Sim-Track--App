@@ -19,6 +19,8 @@ export interface CallConfigResponse {
   frequency: 'hourly' | 'daily' | 'weekly';
   scheduledTime: string; // HH:MM format (e.g., "09:00")
   scheduledDay: 'sunday' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday';
+  hourlyShiftStartTime: string; // HH:mm format (e.g., "08:00") — only used when frequency is 'hourly'
+  hourlyShiftEndTime: string;   // HH:mm format (e.g., "20:00") — only used when frequency is 'hourly'
   isActive: boolean;
   simId?: string;
   mobileNumber?: string;

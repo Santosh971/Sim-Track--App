@@ -69,6 +69,8 @@ export const STORAGE_KEYS = {
   SELECTED_SIM: 'selected_sim',                   // User manually selected SIM
   // SMS Sync - Track last sync timestamp to prevent duplicates
   LAST_SMS_SYNC: 'last_sms_sync_timestamp',       // Global last SMS sync timestamp
+  // Data Sync Enabled - Controls whether call logs and SMS are synced from mobile
+  DATA_SYNC_ENABLED: 'data_sync_enabled',
 };
 
 // Permission Types

@@ -256,6 +256,17 @@ export const SMSService = {
    */
   async sync(): Promise<SMSSyncResult> {
 
+    // Check if data sync is disabled for this user
+    const dataSyncEnabled = await StorageService.isDataSyncEnabled();
+    if (!dataSyncEnabled) {
+      return {
+        success: false,
+        synced: 0,
+        failed: 0,
+        message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+      };
+    }
+
     // Check if sync lock is stale (stuck for more than timeout)
     const now = Date.now();
     if (isSyncInProgress && syncLockTime > 0) {
@@ -381,6 +392,18 @@ export const SMSService = {
       console.error('[SMSService] Error:', error?.message || error);
       console.error('[SMSService] Stack:', error?.stack);
 
+      // If server returns 403 (data sync disabled), update local state
+      if (error.response?.status === 403) {
+        console.warn('[SMSService] Data sync is disabled (403), updating local state');
+        await StorageService.setDataSyncEnabled(false);
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+        };
+      }
+
       return {
         success: false,
         synced: 0,
@@ -412,6 +435,17 @@ export const SMSService = {
     excludeUnknownSlot: boolean = false
   ): Promise<SMSSyncResult & { syncedUnknown?: boolean }> {
     try {
+      // Check if data sync is disabled before syncing
+      const dataSyncEnabled = await StorageService.isDataSyncEnabled();
+      if (!dataSyncEnabled) {
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account.',
+        };
+      }
+
       console.log(`[SMSService] ========== SYNC BY SIM NUMBER: ${simNumber} ==========`);
       console.log(`[SMSService] Slot index: ${slotIndex}, Exclude unknown: ${excludeUnknownSlot}`);
 
@@ -563,6 +597,19 @@ export const SMSService = {
     } catch (error: any) {
       console.error(`[SMSService] ========== SYNC ERROR ==========`);
       console.error(`[SMSService] Error:`, error.message);
+
+      // If server returns 403 (data sync disabled), update local state
+      if (error.response?.status === 403) {
+        console.warn('[SMSService] Data sync is disabled (403), updating local state');
+        await StorageService.setDataSyncEnabled(false);
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+        };
+      }
+
       return {
         success: false,
         synced: 0,
@@ -620,6 +667,17 @@ export const SMSService = {
       };
     } catch (error: any) {
       console.error(`[SMSService] Sync messages error:`, error);
+      // If server returns 403 (data sync disabled), update local state
+      if (error.response?.status === 403) {
+        console.warn('[SMSService] Data sync is disabled (403), updating local state');
+        await StorageService.setDataSyncEnabled(false);
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+        };
+      }
       return {
         success: false,
         synced: 0,
@@ -709,6 +767,17 @@ export const SMSService = {
    */
   async syncForRegisteredSimOnly(): Promise<SMSSyncResult> {
     console.log('[SMSService] ========== SYNC FOR REGISTERED SIM ONLY ==========');
+
+    // Check if data sync is disabled for this user
+    const dataSyncEnabled = await StorageService.isDataSyncEnabled();
+    if (!dataSyncEnabled) {
+      return {
+        success: false,
+        synced: 0,
+        failed: 0,
+        message: 'Data sync is disabled for your account.',
+      };
+    }
 
     // Check if sync is already in progress
     const now = Date.now();
@@ -809,6 +878,18 @@ export const SMSService = {
       console.error('[SMSService] Sync for registered SIM error:', error);
       isSyncInProgress = false;
       syncLockTime = 0;
+
+      // If server returns 403 (data sync disabled), update local state
+      if (error.response?.status === 403) {
+        console.warn('[SMSService] Data sync is disabled (403), updating local state');
+        await StorageService.setDataSyncEnabled(false);
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+        };
+      }
 
       return {
         success: false,

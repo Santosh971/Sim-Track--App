@@ -190,8 +190,19 @@ export const StorageService = {
     await AsyncStorage.multiRemove([
       STORAGE_KEYS.USER_DATA,
       STORAGE_KEYS.EMAIL,
+      STORAGE_KEYS.DATA_SYNC_ENABLED,
     ]);
     // Note: We keep MOBILE_NUMBER, MATCHED_SIMS, VALID_SIM_IDS for background sync
+  },
+
+  // Data Sync Enabled (controls whether call logs and SMS are synced)
+  async isDataSyncEnabled(): Promise<boolean> {
+    const value = await AsyncStorage.getItem(STORAGE_KEYS.DATA_SYNC_ENABLED);
+    return value !== 'false'; // Default to true (sync is ON by default)
+  },
+
+  async setDataSyncEnabled(enabled: boolean): Promise<void> {
+    await AsyncStorage.setItem(STORAGE_KEYS.DATA_SYNC_ENABLED, enabled.toString());
   },
 
   // Clear all data (full reset)

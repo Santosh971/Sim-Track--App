@@ -268,6 +268,8 @@ class CallAutomationService {
         frequency: config.frequency,
         scheduledTime: config.scheduledTime,
         scheduledDay: config.scheduledDay,
+        hourlyShiftStartTime: config.hourlyShiftStartTime || '08:00',
+        hourlyShiftEndTime: config.hourlyShiftEndTime || '20:00',
         isActive: config.isActive,
         configId: config.configId,
         simSlotIndex: config.simSlotIndex ?? 0,

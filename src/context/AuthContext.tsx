@@ -58,6 +58,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       setUser(state.user);
       setToken(state.token);
       setEmail(state.email);
+      // Persist dataSync flag from stored user profile to AsyncStorage
+      // This ensures the sync context has the correct dataSync state on app start
+      if (state.user) {
+        await StorageService.setDataSyncEnabled(state.user.dataSync !== false);
+      }
     } catch (error) {
       console.error('Error refreshing auth state:', error);
     } finally {
@@ -72,6 +77,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       const result = await AuthService.validateSession();
       if (result.valid && result.user) {
         setUser(result.user);
+        // Persist dataSync flag from server profile to AsyncStorage
+        // This ensures admin changes to dataSync propagate to the mobile app
+        try {
+          await StorageService.setDataSyncEnabled(result.user.dataSync !== false);
+        } catch (e) {
+          console.error('[AuthContext] Error persisting dataSync flag:', e);
+        }
         console.log('[AuthContext] User profile updated:', result.user.name, result.user.email);
       } else {
         console.log('[AuthContext] Session invalid or no user data');
@@ -157,6 +169,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         setUser(result.user);
         setToken(await SecureStorageService.getToken());
 
+        // Persist dataSync flag from server profile to AsyncStorage
+        try {
+          await StorageService.setDataSyncEnabled(result.user.dataSync !== false);
+        } catch (e) {
+          console.error('[AuthContext] Error persisting dataSync flag:', e);
+        }
+
         // Store mobile number from user profile for legacy sync fallback
         if (result.user.mobileNumber) {
           await StorageService.setMobileNumber(result.user.mobileNumber);
@@ -222,6 +241,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         // Set user and token
         setUser(pendingUserData.user);
         setToken(pendingUserData.token);
+
+        // Persist dataSync flag from server profile to AsyncStorage
+        try {
+          await StorageService.setDataSyncEnabled(pendingUserData.user.dataSync !== false);
+        } catch (e) {
+          console.error('[AuthContext] Error persisting dataSync flag:', e);
+        }
 
         // Store mobile number from user profile
         if (pendingUserData.user.mobileNumber) {

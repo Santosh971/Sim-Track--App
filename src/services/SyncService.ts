@@ -42,6 +42,17 @@ export const SyncService = {
    */
   async sync(): Promise<SyncResult> {
 
+    // Check if data sync is disabled for this user
+    const dataSyncEnabled = await StorageService.isDataSyncEnabled();
+    if (!dataSyncEnabled) {
+      return {
+        success: false,
+        synced: 0,
+        failed: 0,
+        message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+      };
+    }
+
     // Check if sync lock is stale (stuck for more than 5 minutes)
     const now = Date.now();
     if (isSyncInProgress && (now - syncLockTime) > SYNC_LOCK_TIMEOUT) {
@@ -76,6 +87,18 @@ export const SyncService = {
       return this.syncAllSIMs(matchedSIMs);
     } catch (error: any) {
       console.error('[SyncService] Sync error:', error);
+
+      // If server returns 403 (data sync disabled), update local state
+      if (error.response?.status === 403) {
+        console.warn('[SyncService] Data sync is disabled (403), updating local state');
+        await StorageService.setDataSyncEnabled(false);
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+        };
+      }
 
       const pendingCount = await OfflineQueue.getPendingCount();
 
@@ -165,6 +188,17 @@ export const SyncService = {
    */
   async syncBySIM(sim: MatchedSIM): Promise<SyncResult> {
     try {
+      // Check if data sync is disabled before syncing
+      const dataSyncEnabled = await StorageService.isDataSyncEnabled();
+      if (!dataSyncEnabled) {
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+        };
+      }
+
       console.log(`[SyncService] ========== SYNC BY SIM: ${sim.simId} ==========`);
       console.log(`[SyncService] SIM: ${sim.mobileNumber}, Slot Index: ${sim.slotIndex}`);
 
@@ -260,6 +294,17 @@ export const SyncService = {
             console.error(`[SyncService] Batch ${i + 1} failed:`, response.message);
           }
         } catch (error: any) {
+          // If server returns 403 (data sync disabled), update local state and stop syncing
+          if (error.response?.status === 403) {
+            console.warn('[SyncService] Data sync is disabled (403), updating local state');
+            await StorageService.setDataSyncEnabled(false);
+            return {
+              success: false,
+              synced: 0,
+              failed: 0,
+              message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+            };
+          }
           totalFailed += batch.length;
           hasError = true;
           console.error(`[SyncService] Batch ${i + 1} error:`, error.message);
@@ -285,6 +330,17 @@ export const SyncService = {
       };
     } catch (error: any) {
       console.error(`[SyncService] Sync error for SIM ${sim.simId}:`, error);
+      // If server returns 403 (data sync disabled), update local state
+      if (error.response?.status === 403) {
+        console.warn('[SyncService] Data sync is disabled (403), updating local state');
+        await StorageService.setDataSyncEnabled(false);
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+        };
+      }
       return {
         success: false,
         synced: 0,
@@ -374,6 +430,17 @@ export const SyncService = {
             hasError = true;
           }
         } catch (error: any) {
+          // If server returns 403 (data sync disabled), update local state and stop syncing
+          if (error.response?.status === 403) {
+            console.warn('[SyncService] Data sync is disabled (403) in legacy sync, updating local state');
+            await StorageService.setDataSyncEnabled(false);
+            return {
+              success: false,
+              synced: 0,
+              failed: 0,
+              message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+            };
+          }
           totalFailed += batch.length;
           hasError = true;
           console.error(`[SyncService] Legacy batch error:`, error.message);
@@ -398,6 +465,18 @@ export const SyncService = {
       };
     } catch (error: any) {
       console.error('[SyncService] Legacy sync error:', error);
+
+      // If server returns 403 (data sync disabled), update local state
+      if (error.response?.status === 403) {
+        console.warn('[SyncService] Data sync is disabled (403) in legacy sync, updating local state');
+        await StorageService.setDataSyncEnabled(false);
+        return {
+          success: false,
+          synced: 0,
+          failed: 0,
+          message: 'Data sync is disabled for your account. Contact your admin to re-enable it.',
+        };
+      }
 
       const pendingCount = await OfflineQueue.getPendingCount();
 

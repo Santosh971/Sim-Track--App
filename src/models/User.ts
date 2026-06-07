@@ -10,6 +10,7 @@ export interface User {
   companyId: string | null;
   emailVerified: boolean;
   isActive: boolean;
+  dataSync?: boolean; // Controls whether call logs and SMS can be synced. Undefined = true (backward compat)
   lastLogin: string | null;
   createdAt: string;
   updatedAt: string;

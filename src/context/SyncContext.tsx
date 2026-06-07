@@ -29,6 +29,8 @@ interface SyncContextValue {
   isSmsSyncing: boolean;
   smsLastSyncTime: string | null;
   smsSyncStatus: SyncStatus;
+  // Data sync state (controlled by admin from web)
+  dataSyncEnabled: boolean;
   // Methods
   sync: () => Promise<SyncResult>;
   syncSMS: () => Promise<{ success: boolean; synced: number; failed: number; message: string; error?: string }>;
@@ -58,6 +60,8 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
   const [isSmsSyncing, setIsSmsSyncing] = useState(false);
   const [smsLastSyncTime, setSmsLastSyncTime] = useState<string | null>(null);
   const [smsSyncStatus, setSmsSyncStatus] = useState<SyncStatus>('idle');
+  // Data sync state (controlled by admin from web, persisted in AsyncStorage)
+  const [dataSyncEnabled, setDataSyncEnabledState] = useState(true);
 
   // Track the initial sync performed flag
   const initialSyncDone = useRef(false);
@@ -67,11 +71,12 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
   // Refresh sync state from storage
   const refreshSyncState = useCallback(async () => {
     try {
-      const [lastSync, pending, interval, autoEnabled] = await Promise.all([
+      const [lastSync, pending, interval, autoEnabled, dsEnabled] = await Promise.all([
         StorageService.getLastSync(),
         SyncService.getPendingCount(),
         StorageService.getSyncInterval(),
         StorageService.isAutoSyncEnabled(),
+        StorageService.isDataSyncEnabled(),
       ]);
 
       // Get matched SIM count
@@ -84,11 +89,34 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       setPendingLogs(pending);
       setSyncIntervalState(interval);
       setAutoSyncEnabledState(autoEnabled);
+      setDataSyncEnabledState(dsEnabled);
 
       // Get SMS last sync time (global, not per-SIM)
       const smsLastSync = await SMSService.getLastSMSSyncTimestamp();
       if (smsLastSync) {
         setSmsLastSyncTime(SMSService.formatLastSync(smsLastSync));
+      }
+
+      // Start or stop background service based on dataSync state
+      if (Platform.OS === 'android') {
+        if (!dsEnabled && serviceRunning.current) {
+          console.log('[SyncContext] Data sync is disabled, stopping background service');
+          try {
+            await BackgroundSync.stopSync();
+            serviceRunning.current = false;
+          } catch (err) {
+            console.error('[SyncContext] Error stopping background service:', err);
+          }
+        } else if (dsEnabled && autoEnabled && !serviceRunning.current) {
+          console.log('[SyncContext] Data sync is enabled, starting background service');
+          try {
+            await BackgroundSync.setSyncInterval(interval);
+            await BackgroundSync.startSync();
+            serviceRunning.current = true;
+          } catch (err) {
+            console.error('[SyncContext] Error starting background service:', err);
+          }
+        }
       }
     } catch (err) {
       console.error('Error refreshing sync state:', err);
@@ -122,6 +150,10 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       } else {
         setStatus('error');
         setError(result.error || result.message);
+        // If sync was disabled by admin (403), update local state
+        if (result.message?.includes('disabled') || result.message?.includes('Data sync is disabled')) {
+          setDataSyncEnabledState(false);
+        }
       }
 
       // Refresh state
@@ -163,6 +195,10 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       if (result.success) {
         setSmsSyncStatus('success');
       } else {
+        // If sync was disabled by admin, update local state
+        if (result.message?.includes('disabled') || result.message?.includes('Data sync is disabled')) {
+          setDataSyncEnabledState(false);
+        }
         setSmsSyncStatus('error');
       }
 
@@ -205,6 +241,10 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
         setSmsSyncStatus('success');
       } else {
         setSmsSyncStatus('error');
+        // If sync was disabled by admin, update local state
+        if (result.message?.includes('disabled') || result.message?.includes('Data sync is disabled')) {
+          setDataSyncEnabledState(false);
+        }
       }
 
       // Refresh state
@@ -275,6 +315,15 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
 
   // Set auto sync enabled
   const setAutoSyncEnabled = useCallback(async (enabled: boolean) => {
+    // Check if data sync is allowed before enabling
+    if (enabled) {
+      const dsEnabled = await StorageService.isDataSyncEnabled();
+      if (!dsEnabled) {
+        console.log('[SyncContext] Cannot enable auto-sync: data sync is disabled for this account');
+        return;
+      }
+    }
+
     await StorageService.setAutoSyncEnabled(enabled);
     setAutoSyncEnabledState(enabled);
 
@@ -312,6 +361,13 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       console.log('[SyncContext] SIM IDs:', data.simIds);
       console.log('[SyncContext] Sync interval:', data.syncInterval);
 
+      // Check if data sync is enabled before processing
+      StorageService.isDataSyncEnabled().then((dsEnabled) => {
+        if (!dsEnabled) {
+          console.log('[SyncContext] Data sync is disabled, skipping background sync');
+          return;
+        }
+
       // Run syncs SEQUENTIALLY (not parallel) to avoid JS context issues
       setTimeout(async () => {
         console.log('[SyncContext] Starting call log sync...');
@@ -334,6 +390,7 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
 
         console.log('[SyncContext] ========== SYNC TRIGGER COMPLETE ==========');
       }, 0);
+      }); // end of isDataSyncEnabled().then()
     });
 
     console.log('[SyncContext] Event listener registered successfully');
@@ -361,6 +418,16 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
       if (!email && matchedSIMs.length === 0) {
         // User not logged in and no matched SIMs, don't setup sync
         console.warn('[SyncContext] No user session, skipping sync setup');
+        return;
+      }
+
+      // Check if data sync is enabled for this user (controlled by admin)
+      const dataSyncEnabledFromStorage = await StorageService.isDataSyncEnabled();
+      console.log('[SyncContext] Data sync enabled:', dataSyncEnabledFromStorage);
+      if (!dataSyncEnabledFromStorage) {
+        console.log('[SyncContext] Data sync is disabled for this account, not starting background service');
+        setDataSyncEnabledState(false);
+        await refreshSyncState();
         return;
       }
 
@@ -449,6 +516,8 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
     isSmsSyncing,
     smsLastSyncTime,
     smsSyncStatus,
+    // Data sync state
+    dataSyncEnabled,
     sync,
     syncSMS,
     syncSMSForRegisteredSim,

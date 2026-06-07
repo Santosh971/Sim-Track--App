@@ -88,6 +88,8 @@ export const AuthService = {
         }
         if (response.user) {
           await StorageService.setUser(response.user);
+          // Persist dataSync flag to AsyncStorage so sync services can check it
+          await StorageService.setDataSyncEnabled(response.user.dataSync !== false);
         }
 
         return {
@@ -148,6 +150,8 @@ export const AuthService = {
       const response = await authApi.getProfile();
       if (response.success && response.data?.user) {
         await StorageService.setUser(response.data.user);
+        // Persist dataSync flag to AsyncStorage so sync services can check it
+        await StorageService.setDataSyncEnabled(response.data.user.dataSync !== false);
         return { valid: true, user: response.data.user };
       }
 

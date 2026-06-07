@@ -69,6 +69,8 @@ class CallAutomationForegroundService : Service() {
         const val EXTRA_FREQUENCY = "frequency"
         const val EXTRA_SCHEDULED_TIME = "scheduledTime"
         const val EXTRA_SCHEDULED_DAY = "scheduledDay"
+        const val EXTRA_HOURLY_SHIFT_START = "hourlyShiftStartTime"
+        const val EXTRA_HOURLY_SHIFT_END = "hourlyShiftEndTime"
         const val EXTRA_TARGETS = "targets"
 
         private const val ALARM_REQUEST_CODE = 2002
@@ -76,7 +78,7 @@ class CallAutomationForegroundService : Service() {
         // SharedPreferences for API URL (same as other modules)
         private const val PREFS_NAME = "sim_sync_prefs"
         private const val KEY_API_BASE_URL = "api_base_url"
-        private const val DEFAULT_API_URL = "https://node.simtrackr.b100x.in/api"
+        private const val DEFAULT_API_URL = "https://simmanagement-2-3.onrender.com/api"
 
         private var isRunning = false
         private var currentConfig: JSONObject? = null
@@ -388,13 +390,20 @@ class CallAutomationForegroundService : Service() {
         val frequency = config.optString("frequency", "daily")
         val scheduledTime = config.optString("scheduledTime", "09:00")
         val scheduledDay = config.optString("scheduledDay", "monday")
+        val hourlyShiftStart = config.optString("hourlyShiftStartTime", "08:00")
+        val hourlyShiftEnd = config.optString("hourlyShiftEndTime", "20:00")
 
-        val triggerTime = calculateTriggerTime(frequency, scheduledTime, scheduledDay)
+        val triggerTime = calculateTriggerTime(frequency, scheduledTime, scheduledDay, hourlyShiftStart, hourlyShiftEnd)
         val delayMinutes = ((triggerTime - System.currentTimeMillis()) / (60 * 1000)).coerceAtLeast(1)
 
-        Log.d(TAG, "Scheduling next execution in $delayMinutes minutes (at $scheduledTime)")
+        Log.d(TAG, "Scheduling next execution in $delayMinutes minutes (frequency=$frequency, shift=$hourlyShiftStart-$hourlyShiftEnd)")
 
-        updateNotification("Next call in ${formatDelay(delayMinutes)} at $scheduledTime")
+        val displayInfo = if (frequency == "hourly") {
+            "Next call in ${formatDelay(delayMinutes)} (shift $hourlyShiftStart–$hourlyShiftEnd)"
+        } else {
+            "Next call in ${formatDelay(delayMinutes)} at $scheduledTime"
+        }
+        updateNotification(displayInfo)
 
         // Use AlarmManager for precise timing (works even when app is in background)
         scheduleWithAlarmManager(triggerTime)
@@ -458,51 +467,136 @@ class CallAutomationForegroundService : Service() {
         Log.d(TAG, "Alarm cancelled")
     }
 
-    private fun calculateTriggerTime(frequency: String, scheduledTime: String, scheduledDay: String): Long {
+    private fun calculateTriggerTime(
+        frequency: String,
+        scheduledTime: String,
+        scheduledDay: String,
+        hourlyShiftStart: String = "08:00",
+        hourlyShiftEnd: String = "20:00"
+    ): Long {
         try {
-            val parts = scheduledTime.split(":")
-            val targetHour = parts[0].toInt()
-            val targetMinute = if (parts.size > 1) parts[1].toInt() else 0
-
             val now = Calendar.getInstance()
-            val target = Calendar.getInstance()
-            target.set(Calendar.HOUR_OF_DAY, targetHour)
-            target.set(Calendar.MINUTE, targetMinute)
-            target.set(Calendar.SECOND, 0)
-            target.set(Calendar.MILLISECOND, 0)
 
-            if (frequency == "weekly") {
-                val dayMap = mapOf(
-                    "sunday" to Calendar.SUNDAY,
-                    "monday" to Calendar.MONDAY,
-                    "tuesday" to Calendar.TUESDAY,
-                    "wednesday" to Calendar.WEDNESDAY,
-                    "thursday" to Calendar.THURSDAY,
-                    "friday" to Calendar.FRIDAY,
-                    "saturday" to Calendar.SATURDAY
-                )
-                val targetDayOfWeek = dayMap[scheduledDay] ?: Calendar.MONDAY
-                target.set(Calendar.DAY_OF_WEEK, targetDayOfWeek)
-            }
+            when (frequency) {
+                "hourly" -> {
+                    // For hourly frequency, respect the shift window
+                    val nextHour = Calendar.getInstance()
+                    nextHour.add(Calendar.HOUR_OF_DAY, 1)
+                    nextHour.set(Calendar.MINUTE, 0)
+                    nextHour.set(Calendar.SECOND, 0)
+                    nextHour.set(Calendar.MILLISECOND, 0)
 
-            // If target time has already passed, move to next occurrence
-            if (target.before(now)) {
-                when (frequency) {
-                    "hourly" -> target.add(Calendar.HOUR_OF_DAY, 1)
-                    "daily" -> target.add(Calendar.DAY_OF_MONTH, 1)
-                    "weekly" -> target.add(Calendar.WEEK_OF_YEAR, 1)
+                    // Check if next hour falls within the shift window
+                    if (isWithinShiftWindow(nextHour, hourlyShiftStart, hourlyShiftEnd)) {
+                        return nextHour.timeInMillis
+                    }
+
+                    // Outside shift window — fast-forward to next valid shift start
+                    return getNextValidShiftTime(nextHour, hourlyShiftStart)
                 }
-            }
+                "daily" -> {
+                    val parts = scheduledTime.split(":")
+                    val targetHour = parts[0].toInt()
+                    val targetMinute = if (parts.size > 1) parts[1].toInt() else 0
 
-            return target.timeInMillis
+                    val target = Calendar.getInstance()
+                    target.set(Calendar.HOUR_OF_DAY, targetHour)
+                    target.set(Calendar.MINUTE, targetMinute)
+                    target.set(Calendar.SECOND, 0)
+                    target.set(Calendar.MILLISECOND, 0)
+
+                    if (target.before(now)) {
+                        target.add(Calendar.DAY_OF_MONTH, 1)
+                    }
+
+                    return target.timeInMillis
+                }
+                "weekly" -> {
+                    val parts = scheduledTime.split(":")
+                    val targetHour = parts[0].toInt()
+                    val targetMinute = if (parts.size > 1) parts[1].toInt() else 0
+
+                    val dayMap = mapOf(
+                        "sunday" to Calendar.SUNDAY,
+                        "monday" to Calendar.MONDAY,
+                        "tuesday" to Calendar.TUESDAY,
+                        "wednesday" to Calendar.WEDNESDAY,
+                        "thursday" to Calendar.THURSDAY,
+                        "friday" to Calendar.FRIDAY,
+                        "saturday" to Calendar.SATURDAY
+                    )
+                    val targetDayOfWeek = dayMap[scheduledDay] ?: Calendar.MONDAY
+
+                    val target = Calendar.getInstance()
+                    target.set(Calendar.HOUR_OF_DAY, targetHour)
+                    target.set(Calendar.MINUTE, targetMinute)
+                    target.set(Calendar.SECOND, 0)
+                    target.set(Calendar.MILLISECOND, 0)
+                    target.set(Calendar.DAY_OF_WEEK, targetDayOfWeek)
+
+                    if (target.before(now)) {
+                        target.add(Calendar.WEEK_OF_YEAR, 1)
+                    }
+
+                    return target.timeInMillis
+                }
+                else -> return System.currentTimeMillis() + (24 * 60 * 60 * 1000)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error calculating trigger time", e)
             return System.currentTimeMillis() + (60 * 60 * 1000) // Default to 1 hour from now
         }
     }
 
-    private fun calculateDelayMinutes(frequency: String, scheduledTime: String, scheduledDay: String): Long {
-        val triggerTime = calculateTriggerTime(frequency, scheduledTime, scheduledDay)
+    /**
+     * Check if a given time falls within the hourly shift window.
+     * Supports overnight shifts (e.g., 22:00 → 06:00).
+     */
+    private fun isWithinShiftWindow(date: Calendar, shiftStart: String, shiftEnd: String): Boolean {
+        val startParts = shiftStart.split(":")
+        val endParts = shiftEnd.split(":")
+        val startMinutes = startParts[0].toInt() * 60 + startParts[1].toInt()
+        val endMinutes = endParts[0].toInt() * 60 + endParts[1].toInt()
+        val dateMinutes = date.get(Calendar.HOUR_OF_DAY) * 60 + date.get(Calendar.MINUTE)
+
+        // Same start and end means 24-hour window
+        if (startMinutes == endMinutes) return true
+
+        return if (startMinutes < endMinutes) {
+            // Normal window: e.g., 08:00 → 20:00
+            dateMinutes >= startMinutes && dateMinutes < endMinutes
+        } else {
+            // Overnight window: e.g., 22:00 → 06:00
+            dateMinutes >= startMinutes || dateMinutes < endMinutes
+        }
+    }
+
+    /**
+     * Get the next valid shift start time from a given date.
+     * If current time is before shift start, returns today's shift start.
+     * If current time is at or after shift end, returns tomorrow's shift start.
+     */
+    private fun getNextValidShiftTime(date: Calendar, shiftStart: String): Long {
+        val startParts = shiftStart.split(":")
+        val startHour = startParts[0].toInt()
+        val startMinute = if (startParts.size > 1) startParts[1].toInt() else 0
+
+        val next = date.clone() as Calendar
+        next.set(Calendar.HOUR_OF_DAY, startHour)
+        next.set(Calendar.MINUTE, startMinute)
+        next.set(Calendar.SECOND, 0)
+        next.set(Calendar.MILLISECOND, 0)
+
+        // If shift start has already passed today, move to tomorrow
+        if (next.before(date)) {
+            next.add(Calendar.DAY_OF_MONTH, 1)
+        }
+
+        return next.timeInMillis
+    }
+
+    private fun calculateDelayMinutes(frequency: String, scheduledTime: String, scheduledDay: String, hourlyShiftStart: String = "08:00", hourlyShiftEnd: String = "20:00"): Long {
+        val triggerTime = calculateTriggerTime(frequency, scheduledTime, scheduledDay, hourlyShiftStart, hourlyShiftEnd)
         return ((triggerTime - System.currentTimeMillis()) / (60 * 1000)).coerceAtLeast(1)
     }
 
@@ -540,6 +634,22 @@ class CallAutomationForegroundService : Service() {
                         Log.d(TAG, "Config no longer active or not CALLER, stopping")
                         stopSelf()
                         return@launch
+                    }
+
+                    // For hourly frequency, verify we're within the shift window before executing
+                    val frequency = config.optString("frequency", "daily")
+                    if (frequency == "hourly") {
+                        val shiftStart = config.optString("hourlyShiftStartTime", "08:00")
+                        val shiftEnd = config.optString("hourlyShiftEndTime", "20:00")
+
+                        if (!isWithinShiftWindow(Calendar.getInstance(), shiftStart, shiftEnd)) {
+                            Log.d(TAG, "Outside shift window ($shiftStart-$shiftEnd), skipping calls")
+                            // Reschedule for next shift start
+                            scheduleNextExecution()
+                            return@launch
+                        }
+
+                        Log.d(TAG, "Within shift window ($shiftStart-$shiftEnd), proceeding with calls")
                     }
 
                     val targets = config.optJSONArray("targets")
@@ -630,7 +740,13 @@ class CallAutomationForegroundService : Service() {
                     handler.postDelayed({
                         val freq = config.optString("frequency", "daily")
                         val time = config.optString("scheduledTime", "09:00")
-                        updateNotification("Next call scheduled at $time (${freq})")
+                        val shiftStart = config.optString("hourlyShiftStartTime", "08:00")
+                        val shiftEnd = config.optString("hourlyShiftEndTime", "20:00")
+                        if (freq == "hourly") {
+                            updateNotification("Next call in shift ($shiftStart–$shiftEnd)")
+                        } else {
+                            updateNotification("Next call scheduled at $time ($freq)")
+                        }
                     }, 5000)
 
                 } catch (e: Exception) {
